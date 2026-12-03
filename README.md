@@ -9,6 +9,7 @@
 | 도구 | 하는 일 | 설치 |
 |---|---|---|
 | [exam-tidy](crates/exam-tidy/README.md) | 시험지 조판 점검·정리: 문항 블록화, 문항 간 여백 정규화, 그림 비율 복원, 쪽번호 겹침 정리, 문구 바꾸기 | `npm install -g exam-tidy` |
+| [report-tidy](crates/report-tidy/README.md) | 보고서 양식 정리: 제목 단계별 모양·내어쓰기, 장 쪽 나눔, 본문부터 쪽번호, 점선 탭 목차 | 직접 빌드 |
 
 ## 저장소 구성
 
@@ -17,6 +18,8 @@ crates/
   hwpx-common/   공통 라이브러리: HWPX(zip) 입출력, OWPML 문자열 편집, 문구 바꾸기, rhwp·한글 렌더 확인
   hancom-security/ 한글 자동화 보안 승인 모듈(DLL) 소스
   exam-tidy/     시험지 정리 도구
+  report-tidy/   보고서 양식 정리 도구
+docs/            규칙 문서 (보고서 양식 등)
 assets/
   hancom-security/ 위 모듈을 x86·x64로 빌드한 DLL(실행 파일에 들어감, scripts/build-hancom-security.ps1이 만듦)
 npm/

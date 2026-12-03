@@ -22,7 +22,7 @@ pub fn rhwp_pages(bytes: &[u8], svg_dir: Option<&Path>) -> Result<u32> {
 }
 
 const PS: &str = r#"
-param([string]$In, [string]$Pdf, [string]$PngDir)
+param([string]$In, [string]$Pdf, [string]$PngDir, [switch]$Texts)
 $ErrorActionPreference = 'Stop'
 $hwp = New-Object -ComObject HWPFrame.HwpObject
 try {
@@ -38,6 +38,14 @@ try {
     for ($i = 0; $i -lt $pages; $i++) {
       $f = Join-Path $PngDir ('page{0:D2}.png' -f ($i + 1))
       [void]$hwp.CreatePageImage($f, $i, 110, 24, 'png')
+    }
+  }
+  if ($Texts) {
+    # 쪽마다 글자(머리말·꼬리말 제외)를 16진수 UTF-8로 내보낸다
+    for ($i = 0; $i -lt $pages; $i++) {
+      $t = [string]$hwp.GetPageText($i, 0)
+      $hex = [BitConverter]::ToString([Text.Encoding]::UTF8.GetBytes($t)).Replace('-', '')
+      Write-Output "TEXT=$i=$hex"
     }
   }
   Write-Output "PAGES=$pages"
@@ -147,6 +155,21 @@ pub fn hancom_pages(input: &Path, pdf: Option<&Path>, timeout: Duration) -> Resu
 
 /// 한글로 열어 쪽수를 세고, 원하면 PDF와 쪽별 PNG를 저장한다.
 pub fn hancom_run(input: &Path, pdf: Option<&Path>, png_dir: Option<&Path>, timeout: Duration) -> Result<u32> {
+    Ok(run_hancom(input, pdf, png_dir, false, timeout)?.0)
+}
+
+/// 한글로 열어 쪽마다 본문 글자(머리말·꼬리말 제외)를 읽는다. 원하면 PDF도 저장한다.
+pub fn hancom_page_texts(input: &Path, pdf: Option<&Path>, timeout: Duration) -> Result<Vec<String>> {
+    Ok(run_hancom(input, pdf, None, true, timeout)?.1)
+}
+
+fn run_hancom(
+    input: &Path,
+    pdf: Option<&Path>,
+    png_dir: Option<&Path>,
+    texts: bool,
+    timeout: Duration,
+) -> Result<(u32, Vec<String>)> {
     if !hancom_available() {
         bail!("이 PC에 한글(HWPFrame.HwpObject) 자동화가 없습니다.");
     }
@@ -172,26 +195,57 @@ pub fn hancom_run(input: &Path, pdf: Option<&Path>, png_dir: Option<&Path>, time
         let full = if d.is_absolute() { d.to_path_buf() } else { std::env::current_dir()?.join(d) };
         cmd.arg("-PngDir").arg(full);
     }
+    if texts {
+        cmd.arg("-Texts");
+    }
     let mut child = cmd.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn()?;
+    // 출력이 파이프 버퍼보다 커도 막히지 않게 따로 읽는다
+    let read_all = |mut r: Box<dyn std::io::Read + Send>| {
+        std::thread::spawn(move || {
+            let mut b = Vec::new();
+            let _ = r.read_to_end(&mut b);
+            String::from_utf8_lossy(&b).into_owned()
+        })
+    };
+    let out_t = read_all(Box::new(child.stdout.take().context("stdout")?));
+    let err_t = read_all(Box::new(child.stderr.take().context("stderr")?));
     let start = Instant::now();
-    loop {
-        if let Some(_status) = child.try_wait()? {
-            break;
+    let timed_out = loop {
+        if child.try_wait()?.is_some() {
+            break false;
         }
         if start.elapsed() > timeout {
             let _ = child.kill();
-            bail!("한글 자동화가 {}초 안에 끝나지 않았습니다(보안 확인 창이 떠 있을 수 있음).", timeout.as_secs());
+            let _ = child.wait();
+            break true;
         }
         std::thread::sleep(Duration::from_millis(300));
-    }
-    let out = child.wait_with_output()?;
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    for w in String::from_utf8_lossy(&out.stderr).lines().filter_map(|l| l.trim().strip_prefix("WARN: ")) {
+    };
+    let stdout = out_t.join().unwrap_or_default();
+    let stderr = err_t.join().unwrap_or_default();
+    for w in stderr.lines().filter_map(|l| l.trim().strip_prefix("WARN: ")) {
         eprintln!("경고: {w}");
+    }
+    if timed_out {
+        bail!("한글 자동화가 {}초 안에 끝나지 않았습니다(보안 확인 창이 떠 있을 수 있음).", timeout.as_secs());
     }
     let pages = stdout
         .lines()
         .find_map(|l| l.trim().strip_prefix("PAGES=").and_then(|v| v.parse().ok()))
-        .with_context(|| format!("한글 자동화 실패: {}", String::from_utf8_lossy(&out.stderr).trim()))?;
-    Ok(pages)
+        .with_context(|| format!("한글 자동화 실패: {}", stderr.trim()))?;
+    let mut page_texts = vec![String::new(); pages as usize];
+    for l in stdout.lines() {
+        if let Some(rest) = l.trim().strip_prefix("TEXT=")
+            && let Some((i, hex)) = rest.split_once('=')
+            && let Ok(i) = i.parse::<usize>()
+            && i < page_texts.len()
+        {
+            page_texts[i] = String::from_utf8_lossy(&from_hex(hex)).into_owned();
+        }
+    }
+    Ok((pages, page_texts))
+}
+
+fn from_hex(s: &str) -> Vec<u8> {
+    (0..s.len() / 2).filter_map(|i| u8::from_str_radix(&s[i * 2..i * 2 + 2], 16).ok()).collect()
 }
