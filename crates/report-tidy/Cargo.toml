@@ -1,0 +1,15 @@
+[package]
+name = "report-tidy"
+description = "보고서 HWPX 양식 정리 도구: 단계별 문단 모양·내어쓰기, 장 쪽 나눔, 본문부터 쪽번호, 목차 다시 만들기"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+publish = false
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+hwpx-common.workspace = true
+regex.workspace = true
