@@ -235,7 +235,9 @@ pub fn lower_page_number(pkg: &mut Hwpx, sec: &str) -> Result<usize> {
     Ok(n)
 }
 
-pub fn apply(pkg: &mut Hwpx) -> Result<(usize, usize)> {
+/// `auto_total_pages`: 쪽번호 옆 고정 숫자를 전체 쪽수 자동 번호로 바꿀지.
+/// 수능처럼 여러 과목을 묶은 시험지는 묶음 전체 쪽수(예: 32)를 일부러 고정하므로 기본은 끈다.
+pub fn apply(pkg: &mut Hwpx, auto_total_pages: bool) -> Result<(usize, usize)> {
     let mut totals = 0;
     let names: Vec<String> = pkg
         .entries
@@ -243,7 +245,7 @@ pub fn apply(pkg: &mut Hwpx) -> Result<(usize, usize)> {
         .filter(|e| e.name.starts_with("Contents/masterpage") || e.name.starts_with("Contents/section"))
         .map(|e| e.name.clone())
         .collect();
-    for name in names {
+    for name in names.into_iter().filter(|_| auto_total_pages) {
         let (x, n) = total_pages(&pkg.text(&name)?);
         if n > 0 {
             pkg.set_text(&name, x);

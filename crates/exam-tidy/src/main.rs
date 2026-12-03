@@ -1,6 +1,7 @@
 //! exam-tidy: 시험지 HWPX 조판 점검·정리 도구 (exam-paper-layout-rules v1 기준).
 
 mod check;
+mod eq;
 mod fix;
 mod model;
 mod page;
@@ -47,6 +48,15 @@ enum Cmd {
         /// 수동 단/쪽 나눔을 그대로 둔다
         #[arg(long)]
         keep_breaks: bool,
+        /// 수식 기본 크기(pt)를 통일 (기본: 문서에서 가장 많이 쓴 크기)
+        #[arg(long)]
+        eq_pt: Option<f64>,
+        /// 수식 글꼴을 통일 (기본: 문서에서 가장 많이 쓴 글꼴)
+        #[arg(long)]
+        eq_font: Option<String>,
+        /// 쪽번호 옆 고정 숫자를 전체 쪽수 자동 번호로 바꾼다 (여러 과목 묶음 시험지는 쓰지 않는다)
+        #[arg(long)]
+        auto_total_pages: bool,
         /// 한글 2022로 열어 쪽수 확인
         #[arg(long)]
         hancom: bool,
@@ -82,6 +92,38 @@ enum Cmd {
         file: PathBuf,
         #[arg(long)]
         svg: Option<PathBuf>,
+    },
+    /// LaTeX를 한컴 수식 스크립트로 바꾸고 크기를 잰다
+    Latex {
+        /// LaTeX 식(여러 개 가능)
+        #[arg(required = true)]
+        exprs: Vec<String>,
+        /// 수식 기본 크기(HWPUNIT, 10pt = 1000)
+        #[arg(long, default_value_t = 1000)]
+        base_unit: u32,
+        /// 한글로 실제 크기를 잰다
+        #[arg(long)]
+        hancom: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// 글과 $…$ LaTeX 수식으로 HWPX 문단을 만든다 (틀 문서 끝에 덧붙임)
+    Compose {
+        /// 글 파일(UTF-8, 한 줄이 한 문단)
+        input: PathBuf,
+        /// 틀 HWPX (한글로 저장한 문서)
+        #[arg(long)]
+        template: PathBuf,
+        #[arg(short, long)]
+        output: PathBuf,
+        #[arg(long, default_value_t = 1000)]
+        base_unit: u32,
+        /// 수식 크기를 한글로 잰다(없으면 rhwp 어림값)
+        #[arg(long)]
+        hancom: bool,
+        /// 만든 뒤 한글로 PDF 저장
+        #[arg(long)]
+        pdf: Option<PathBuf>,
     },
     /// 문단·문항 구조 보기 (디버깅)
     Dump { file: PathBuf },
@@ -148,7 +190,20 @@ fn run() -> Result<i32> {
             }
             Ok(if errors > 0 { 2 } else { 0 })
         }
-        Cmd::Fix { file, output, gap_top_mm, gap_bottom_mm, pic_width_mm, keep_breaks, hancom, pdf, json } => {
+        Cmd::Fix {
+            file,
+            output,
+            gap_top_mm,
+            gap_bottom_mm,
+            pic_width_mm,
+            keep_breaks,
+            eq_pt,
+            eq_font,
+            auto_total_pages,
+            hancom,
+            pdf,
+            json,
+        } => {
             let out = output.unwrap_or_else(|| default_out(&file, "정리"));
             if same_file(&file, &out) || file == out {
                 bail!("원본을 덮어쓸 수 없습니다. -o로 다른 이름을 주세요.");
@@ -160,7 +215,15 @@ fn run() -> Result<i32> {
             let mut pkg = pkg::Hwpx::from_bytes(&bytes)?;
             let rhwp_before = render::rhwp_pages(&bytes, None).ok();
             let hancom_before = if hancom { Some(render::hancom_pages(&file, None, HANCOM_TIMEOUT)?) } else { None };
-            let opt = fix::FixOptions { gap_top_mm, gap_bottom_mm, pic_width_mm, keep_breaks };
+            let opt = fix::FixOptions {
+                gap_top_mm,
+                gap_bottom_mm,
+                pic_width_mm,
+                keep_breaks,
+                eq_pt,
+                eq_font,
+                auto_total_pages,
+            };
             let report = fix::fix(&mut pkg, &opt)?;
             pkg.save(&out)?;
             let saved = std::fs::read(&out)?;
@@ -217,6 +280,11 @@ fn run() -> Result<i32> {
                 println!(
                     "떠 있는 상자 분리 {}개, 전체 쪽수 자동 번호 {}곳, 쪽번호 상자 내림·옆 상자 올림 {}개",
                     report.floating_split, report.total_page_fields, report.boxes_raised
+                );
+                let e = &report.equations;
+                println!(
+                    "수식: 크기 통일 {}개, 글꼴 통일 {}개, 글자처럼 배치 {}개, 선지 표 행 높이 맞춤 {}개",
+                    e.resized, e.refonted, e.inlined, e.choice_rows
                 );
                 if !report.too_tall.is_empty() {
                     println!("단보다 길어 블록화하지 않은 문항(R3): {:?}", report.too_tall);
@@ -279,6 +347,77 @@ fn run() -> Result<i32> {
             let n = render::rhwp_pages(&bytes, svg.as_deref())?;
             println!("rhwp 쪽수: {n}");
             Ok(0)
+        }
+        Cmd::Latex { exprs, base_unit, hancom, json } => {
+            let conv: Vec<_> = exprs.iter().map(|e| hwpx_common::latex::to_hancom(e)).collect();
+            let scripts: Vec<String> = conv.iter().map(|c| c.script.clone()).collect();
+            let est: Vec<_> = scripts.iter().map(|s| hwpx_common::equation::estimate(s, base_unit)).collect();
+            let measured = if hancom {
+                Some(render::hancom_measure_equations(&scripts, base_unit, HANCOM_TIMEOUT)?)
+            } else {
+                None
+            };
+            let rows: Vec<_> = exprs
+                .iter()
+                .enumerate()
+                .map(|(i, e)| {
+                    json!({
+                        "latex": e, "script": conv[i].script, "unknown": conv[i].unknown,
+                        "estimate": est[i], "hancom": measured.as_ref().map(|m| m[i]),
+                    })
+                })
+                .collect();
+            if json {
+                println!("{}", serde_json::to_string_pretty(&rows)?);
+            } else {
+                for (i, e) in exprs.iter().enumerate() {
+                    println!(
+                        "{e}
+  → {}",
+                        conv[i].script
+                    );
+                    if !conv[i].unknown.is_empty() {
+                        println!("  모르는 명령: {:?}", conv[i].unknown);
+                    }
+                    let m = measured
+                        .as_ref()
+                        .map(|m| format!("  한글 {}×{} 기준선 {}%", m[i].width, m[i].height, m[i].baseline))
+                        .unwrap_or_default();
+                    println!("  rhwp {}×{} 기준선 {}%{}", est[i].width, est[i].height, est[i].baseline, m);
+                }
+            }
+            Ok(if conv.iter().any(|c| !c.unknown.is_empty()) { 2 } else { 0 })
+        }
+        Cmd::Compose { input, template, output, base_unit, hancom, pdf } => {
+            if same_file(&template, &output) || template == output {
+                bail!("틀 문서를 덮어쓸 수 없습니다.");
+            }
+            let text = std::fs::read_to_string(&input)?;
+            let lines: Vec<String> = text.trim_start_matches('\u{feff}').lines().map(|l| l.to_string()).collect();
+            let (scripts, unknown) = hwpx_common::compose::scripts(&lines);
+            let sizes = if hancom {
+                render::hancom_measure_equations(&scripts, base_unit, HANCOM_TIMEOUT)?
+            } else {
+                scripts.iter().map(|s| hwpx_common::equation::estimate(s, base_unit)).collect()
+            };
+            let mut pkg = pkg::Hwpx::open(&template)?;
+            hwpx_common::compose::append(&mut pkg, &lines, &sizes, base_unit)?;
+            pkg.save(&output)?;
+            println!(
+                "저장: {} (문단 {}개, 수식 {}개, 크기: {})",
+                output.display(),
+                lines.len(),
+                scripts.len(),
+                if hancom { "한글로 잼" } else { "rhwp 어림" }
+            );
+            if !unknown.is_empty() {
+                println!("모르는 LaTeX 명령: {unknown:?}");
+            }
+            if let Some(p) = pdf {
+                let n = render::hancom_pages(&output, Some(&p), HANCOM_TIMEOUT)?;
+                println!("한글 쪽수 {n}, PDF: {}", p.display());
+            }
+            Ok(if unknown.is_empty() { 0 } else { 2 })
         }
         Cmd::Dump { file } => {
             let pkg = pkg::Hwpx::open(&file)?;

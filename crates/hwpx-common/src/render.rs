@@ -318,3 +318,88 @@ fn run_hancom(
 fn from_hex(s: &str) -> Vec<u8> {
     (0..s.len() / 2).filter_map(|i| u8::from_str_radix(&s[i * 2..i * 2 + 2], 16).ok()).collect()
 }
+
+const PS_MEASURE: &str = r#"
+param([string]$List, [string]$Out, [int]$BaseUnit)
+$ErrorActionPreference = 'Stop'
+$scripts = Get-Content -LiteralPath $List -Encoding UTF8
+$hwp = New-Object -ComObject HWPFrame.HwpObject
+try {
+  try { [void]$hwp.RegisterModule('FilePathCheckDLL', 'FilePathCheckerModule') } catch {}
+  try { $hwp.XHwpWindows.Item(0).Visible = $false } catch {}
+  foreach ($s in $scripts) {
+    $a = $hwp.CreateAction('EquationCreate'); $p = $a.CreateSet(); $a.GetDefault($p)
+    $p.SetItem('String', $s); $p.SetItem('BaseUnit', $BaseUnit)
+    [void]$a.Execute($p)
+    [void]$hwp.Run('BreakPara')
+  }
+  [void]$hwp.SaveAs($Out, 'HWPX', '')
+  Write-Output 'MEASURED'
+} finally {
+  try { [void]$hwp.Clear(1) } catch {}
+  try { [void]$hwp.Quit() } catch {}
+}
+"#;
+
+/// 한글에 수식을 만들게 해서 한글이 정한 크기·기준선을 잰다. 순서는 입력 순서와 같다.
+pub fn hancom_measure_equations(
+    scripts: &[String],
+    base_unit: u32,
+    timeout: Duration,
+) -> Result<Vec<crate::equation::EqSize>> {
+    if !hancom_available() {
+        bail!("이 PC에 한글(HWPFrame.HwpObject) 자동화가 없습니다.");
+    }
+    if scripts.iter().any(|s| s.contains('\n')) {
+        bail!("수식 스크립트에 줄바꿈이 있으면 잴 수 없습니다.");
+    }
+    let dir = std::env::temp_dir().join(format!("exam-tidy-eq-{}", std::process::id()));
+    std::fs::create_dir_all(&dir)?;
+    let ps = dir.join("measure.ps1");
+    let list = dir.join("scripts.txt");
+    let out = dir.join("measured.hwpx");
+    let mut data = vec![0xEF, 0xBB, 0xBF];
+    data.extend_from_slice(PS_MEASURE.as_bytes());
+    std::fs::write(&ps, data)?;
+    let mut l = vec![0xEF, 0xBB, 0xBF];
+    l.extend_from_slice(scripts.join("\n").as_bytes());
+    std::fs::write(&list, l)?;
+    let mut child = Command::new("powershell")
+        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
+        .arg(&ps)
+        .arg("-List")
+        .arg(&list)
+        .arg("-Out")
+        .arg(&out)
+        .arg("-BaseUnit")
+        .arg(base_unit.to_string())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()?;
+    let start = Instant::now();
+    while child.try_wait()?.is_none() {
+        if start.elapsed() > timeout {
+            let _ = child.kill();
+            bail!("한글 수식 재기가 {}초 안에 끝나지 않았습니다.", timeout.as_secs());
+        }
+        std::thread::sleep(Duration::from_millis(300));
+    }
+    let o = child.wait_with_output()?;
+    if !String::from_utf8_lossy(&o.stdout).contains("MEASURED") {
+        bail!("한글 수식 재기 실패: {}", String::from_utf8_lossy(&o.stderr).trim());
+    }
+    let pkg = crate::pkg::Hwpx::open(&out)?;
+    let sec = pkg.text("Contents/section0.xml")?;
+    let sizes: Vec<_> = crate::equation::spans(&sec)
+        .into_iter()
+        .map(|(s, e)| {
+            let i = crate::equation::read(&sec[s..e]);
+            crate::equation::EqSize { width: i.width, height: i.height, baseline: i.baseline }
+        })
+        .collect();
+    let _ = std::fs::remove_dir_all(&dir);
+    if sizes.len() != scripts.len() {
+        bail!("한글이 만든 수식 수({})가 요청({})과 다릅니다.", sizes.len(), scripts.len());
+    }
+    Ok(sizes)
+}
