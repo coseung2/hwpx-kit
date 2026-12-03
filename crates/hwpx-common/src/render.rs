@@ -197,7 +197,10 @@ pub fn ensure_security_module() -> Result<Option<std::path::PathBuf>> {
 /// 임시 파일에 다 쓴 뒤 이름을 바꿔 넣는다. 여러 실행이 겹쳐도 한글이 반쯤 쓴 DLL을 읽지 않는다.
 /// 바꿔 넣지 못했어도(한글이 쓰고 있는 등) 이미 같은 내용이면 성공으로 본다.
 fn install_atomically(dll: &Path, bytes: &[u8]) -> Result<()> {
-    let tmp = dll.with_extension(format!("{}.tmp", std::process::id()));
+    // 프로세스 ID와 호출 번호로 이름을 지어, 같은 프로세스에서 겹쳐 불러도 임시 파일이 겹치지 않게 한다
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = dll.with_extension(format!("{}-{seq}.tmp", std::process::id()));
     std::fs::write(&tmp, bytes).with_context(|| format!("{} 쓰기 실패", tmp.display()))?;
     let renamed = std::fs::rename(&tmp, dll);
     let _ = std::fs::remove_file(&tmp);
