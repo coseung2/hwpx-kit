@@ -8,7 +8,7 @@
 
 | 도구 | 하는 일 | 설치 |
 |---|---|---|
-| [exam-tidy](crates/exam-tidy/README.md) | 시험지 조판 점검·정리: 문항 블록화, 문항 간 여백 정규화, 그림 비율 복원, 쪽번호 겹침 정리, 수식 크기·글꼴 통일, 문구 바꾸기, LaTeX 수식으로 문단 만들기 | `npm install -g exam-tidy` |
+| [exam-tidy](crates/exam-tidy/README.md) | 양식 없는 A4 시험지 생성, 기존 시험지 조판 점검·정리: 문항 블록화, 문항 간 여백 정규화, 그림 비율 복원, 쪽번호 겹침 정리, 수식 크기·글꼴 통일, 문구 바꾸기, LaTeX 수식으로 문단 만들기 | `npm install -g exam-tidy` |
 
 ## 규칙 문서
 

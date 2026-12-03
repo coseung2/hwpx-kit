@@ -632,6 +632,7 @@ dependencies = [
  "clap",
  "hwpx-common",
  "regex",
+ "rhwp",
  "serde",
  "serde_json",
 ]

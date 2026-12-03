@@ -1,5 +1,6 @@
-//! exam-tidy: 시험지 HWPX 조판 점검·정리 도구 (exam-paper-layout-rules v1 기준).
+//! exam-tidy: 시험지 HWPX 생성·조판 점검·정리 도구.
 
+mod build;
 mod check;
 mod eq;
 mod fix;
@@ -16,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 #[derive(Parser)]
-#[command(name = "exam-tidy", version, about = "시험지 HWPX 조판 점검·정리")]
+#[command(name = "exam-tidy", version, about = "시험지 HWPX 생성·조판 점검·정리")]
 struct Cli {
     #[command(subcommand)]
     cmd: Cmd,
@@ -24,6 +25,21 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
+    /// 문항 JSON으로 A4 시험지 HWPX 만들기 (양식 파일 불필요)
+    Build {
+        /// 문항 명세 JSON (UTF-8)
+        spec: PathBuf,
+        /// 새 시험지 파일 (.hwpx)
+        #[arg(short, long)]
+        output: PathBuf,
+        /// 한글로 쪽수를 검증하고 미리보기 PDF 저장
+        #[arg(long)]
+        hancom: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// build용 JSON 스키마 출력
+    Schema,
     /// 규칙 위반 보기 (오류가 있으면 종료 코드 2)
     Check {
         file: PathBuf,
@@ -166,6 +182,11 @@ fn main() {
 fn run() -> Result<i32> {
     let cli = Cli::parse();
     match cli.cmd {
+        Cmd::Build { spec, output, hancom, json } => build::run(&spec, &output, hancom, json),
+        Cmd::Schema => {
+            print!("{}", build::SCHEMA);
+            Ok(0)
+        }
         Cmd::Check { file, json } => {
             let pkg = pkg::Hwpx::open(&file)?;
             let sec = pkg.text("Contents/section0.xml")?;
