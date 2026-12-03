@@ -2,8 +2,8 @@
 
 use crate::model::{Exam, mm, to_mm};
 use crate::pic;
-use hwpx_common::{pkg::Hwpx, xml};
 use anyhow::Result;
+use hwpx_common::{pkg::Hwpx, xml};
 use regex::Regex;
 use serde::Serialize;
 
@@ -13,6 +13,12 @@ pub struct FixOptions {
     pub gap_bottom_mm: f64,
     pub pic_width_mm: Option<f64>,
     pub keep_breaks: bool,
+    /// 수식 기본 크기를 이 값(pt)으로 통일. 없으면 문서에서 가장 많이 쓴 크기
+    pub eq_pt: Option<f64>,
+    /// 수식 글꼴. 없으면 문서에서 가장 많이 쓴 글꼴
+    pub eq_font: Option<String>,
+    /// 쪽번호 옆 숫자로 고정된 전체 쪽수를 자동 번호로 바꾼다 (묶음 시험지는 끄고 둔다)
+    pub auto_total_pages: bool,
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -26,10 +32,11 @@ pub struct FixReport {
     pub floating_split: usize,
     pub total_page_fields: usize,
     pub boxes_raised: usize,
+    pub equations: crate::eq::EqFixReport,
 }
 
 /// 테두리·채우기 없는 borderFill id. 없으면 header.xml에 새로 만든다.
-fn borderless_fill(header: &mut String) -> String {
+pub(crate) fn borderless_fill(header: &mut String) -> String {
     let re = Regex::new(r#"(?s)<hh:borderFill id="(\d+)".*?</hh:borderFill>"#).unwrap();
     let mut max_id = 0u32;
     for c in re.captures_iter(header) {
@@ -51,7 +58,9 @@ fn borderless_fill(header: &mut String) -> String {
         header.insert_str(p, &new);
         let cnt = Regex::new(r#"<hh:borderFills itemCnt="(\d+)""#).unwrap();
         *header = cnt
-            .replace(header, |c: &regex::Captures| format!("<hh:borderFills itemCnt=\"{}\"", c[1].parse::<u32>().unwrap_or(0) + 1))
+            .replace(header, |c: &regex::Captures| {
+                format!("<hh:borderFills itemCnt=\"{}\"", c[1].parse::<u32>().unwrap_or(0) + 1)
+            })
             .into_owned();
     }
     id.to_string()
@@ -79,9 +88,18 @@ fn split_paras(s: &str) -> Vec<String> {
 
 fn is_empty_para(p: &str) -> bool {
     xml::text_of(p, false).trim().is_empty()
-        && !["<hp:tbl ", "<hp:pic ", "<hp:rect ", "<hp:ctrl>", "<hp:equation ", "<hp:container ", "<hp:ole ", "<hp:line "]
-            .iter()
-            .any(|t| p.contains(t))
+        && ![
+            "<hp:tbl ",
+            "<hp:pic ",
+            "<hp:rect ",
+            "<hp:ctrl>",
+            "<hp:equation ",
+            "<hp:container ",
+            "<hp:ole ",
+            "<hp:line ",
+        ]
+        .iter()
+        .any(|t| p.contains(t))
 }
 
 pub fn fix(pkg: &mut Hwpx, opt: &FixOptions) -> Result<FixReport> {
@@ -101,7 +119,8 @@ pub fn fix(pkg: &mut Hwpx, opt: &FixOptions) -> Result<FixReport> {
     rep.questions = exam.blocks.len();
 
     let id_re = Regex::new(r#"<hp:(?:tbl|pic|rect|container) id="(\d+)""#).unwrap();
-    let mut next_id: u64 = id_re.captures_iter(&sec).filter_map(|c| c[1].parse::<u64>().ok()).max().unwrap_or(1_900_000_000) + 1;
+    let mut next_id: u64 =
+        id_re.captures_iter(&sec).filter_map(|c| c[1].parse::<u64>().ok()).max().unwrap_or(1_900_000_000) + 1;
     let z_re = Regex::new(r#"zOrder="(\d+)""#).unwrap();
     let mut next_z: u64 = z_re.captures_iter(&sec).filter_map(|c| c[1].parse::<u64>().ok()).max().unwrap_or(0) + 1;
     let charpr_re = Regex::new(r#"<hp:run charPrIDRef="(\d+)""#).unwrap();
@@ -153,16 +172,9 @@ pub fn fix(pkg: &mut Hwpx, opt: &FixOptions) -> Result<FixReport> {
             out.push_str(&paras.concat());
             continue;
         }
-        let h = height.unwrap_or(mm(30.0)).max(mm(5.0));
         let top = if k == 0 { 0 } else { mm(opt.gap_top_mm) };
-        let bottom = mm(opt.gap_bottom_mm);
-        let w = lay.col_w;
-        out.push_str(&format!(
-            r#"<hp:p id="2147483648" paraPrIDRef="0" styleIDRef="0" pageBreak="0" columnBreak="0" merged="0"><hp:run charPrIDRef="{charpr}"><hp:tbl id="{id}" zOrder="{z}" numberingType="NONE" textWrap="TOP_AND_BOTTOM" textFlow="BOTH_SIDES" lock="0" dropcapstyle="None" pageBreak="NONE" repeatHeader="0" rowCnt="1" colCnt="1" cellSpacing="0" borderFillIDRef="{bf}" noAdjust="0"><hp:sz width="{w}" widthRelTo="ABSOLUTE" height="{h}" heightRelTo="ABSOLUTE" protect="0"/><hp:pos treatAsChar="1" affectLSpacing="0" flowWithText="1" allowOverlap="0" holdAnchorAndSO="0" vertRelTo="PARA" horzRelTo="COLUMN" vertAlign="TOP" horzAlign="LEFT" vertOffset="0" horzOffset="0"/><hp:outMargin left="0" right="0" top="{top}" bottom="{bottom}"/><hp:inMargin left="0" right="0" top="0" bottom="0"/><hp:tr><hp:tc name="" header="0" hasMargin="1" protect="0" editable="0" dirty="1" borderFillIDRef="{bf}"><hp:subList id="" textDirection="HORIZONTAL" lineWrap="BREAK" vertAlign="TOP" linkListIDRef="0" linkListNextIDRef="0" textWidth="0" textHeight="0" hasTextRef="0" hasNumRef="0">{inner}</hp:subList><hp:cellAddr colAddr="0" rowAddr="0"/><hp:cellSpan colSpan="1" rowSpan="1"/><hp:cellSz width="{w}" height="{h}"/><hp:cellMargin left="0" right="0" top="0" bottom="0"/></hp:tc></hp:tr></hp:tbl><hp:t/></hp:run></hp:p>"#,
-            id = next_id,
-            z = next_z,
-            inner = paras.concat(),
-        ));
+        let gap = (top, mm(opt.gap_bottom_mm));
+        out.push_str(&wrap_question(&paras.concat(), lay.col_w, gap, &bf, &charpr, next_id, next_z));
         next_id += 1;
         next_z += 1;
         rep.wrapped += 1;
@@ -173,11 +185,31 @@ pub fn fix(pkg: &mut Hwpx, opt: &FixOptions) -> Result<FixReport> {
         out.push_str(&sec[exam.paras.last().unwrap().end..]);
     }
     pkg.set_text(sec_name, out);
-    let (totals, raised) = crate::page::apply(pkg)?;
+    let sec = pkg.text(sec_name)?;
+    let (sec, eqrep) = crate::eq::fix(&sec, opt.eq_pt.map(|p| (p * 100.0).round() as u32), opt.eq_font.as_deref());
+    pkg.set_text(sec_name, sec);
+    rep.equations = eqrep;
+    let (totals, raised) = crate::page::apply(pkg, opt.auto_total_pages)?;
     rep.total_page_fields = totals;
     rep.boxes_raised = raised;
     let _ = to_mm;
     Ok(rep)
+}
+
+pub(crate) fn wrap_question(
+    inner: &str,
+    w: i64,
+    (top, bottom): (i64, i64),
+    bf: &str,
+    charpr: &str,
+    id: u64,
+    z: u64,
+) -> String {
+    // 셀 높이는 최솟값이다. 한글이 내용 높이에 맞춰 늘린다.
+    let h = mm(1.0);
+    format!(
+        r#"<hp:p id="2147483648" paraPrIDRef="0" styleIDRef="0" pageBreak="0" columnBreak="0" merged="0"><hp:run charPrIDRef="{charpr}"><hp:tbl id="{id}" zOrder="{z}" numberingType="NONE" textWrap="TOP_AND_BOTTOM" textFlow="BOTH_SIDES" lock="0" dropcapstyle="None" pageBreak="NONE" repeatHeader="0" rowCnt="1" colCnt="1" cellSpacing="0" borderFillIDRef="{bf}" noAdjust="0"><hp:sz width="{w}" widthRelTo="ABSOLUTE" height="{h}" heightRelTo="ABSOLUTE" protect="0"/><hp:pos treatAsChar="1" affectLSpacing="0" flowWithText="1" allowOverlap="0" holdAnchorAndSO="0" vertRelTo="PARA" horzRelTo="COLUMN" vertAlign="TOP" horzAlign="LEFT" vertOffset="0" horzOffset="0"/><hp:outMargin left="0" right="0" top="{top}" bottom="{bottom}"/><hp:inMargin left="0" right="0" top="0" bottom="0"/><hp:tr><hp:tc name="" header="0" hasMargin="1" protect="0" editable="0" dirty="1" borderFillIDRef="{bf}"><hp:subList id="" textDirection="HORIZONTAL" lineWrap="BREAK" vertAlign="TOP" linkListIDRef="0" linkListNextIDRef="0" textWidth="0" textHeight="0" hasTextRef="0" hasNumRef="0">{inner}</hp:subList><hp:cellAddr colAddr="0" rowAddr="0"/><hp:cellSpan colSpan="1" rowSpan="1"/><hp:cellSz width="{w}" height="{h}"/><hp:cellMargin left="0" right="0" top="0" bottom="0"/></hp:tc></hp:tr></hp:tbl><hp:t/></hp:run></hp:p>"#,
+    )
 }
 
 /// 문단 본문 안 그림: 비율 복원, 폭 제한·통일, 글자처럼·위아래 배치.

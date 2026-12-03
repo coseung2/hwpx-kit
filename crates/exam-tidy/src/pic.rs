@@ -44,7 +44,8 @@ impl Pic {
             h: num(pic, "hp:sz", "height"),
             org_w: num(pic, "hp:orgSz", "width"),
             org_h: num(pic, "hp:orgSz", "height"),
-            treat_as_char: xml::first_open_tag(pic, "hp:pos").and_then(|(_, t)| xml::attr(t, "treatAsChar")) == Some("1"),
+            treat_as_char: xml::first_open_tag(pic, "hp:pos").and_then(|(_, t)| xml::attr(t, "treatAsChar"))
+                == Some("1"),
             wrap: xml::attr(open, "textWrap").unwrap_or("").to_string(),
             true_ratio,
             name,

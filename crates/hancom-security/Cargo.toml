@@ -1,0 +1,11 @@
+[package]
+name = "hancom-security"
+description = "한글 자동화 보안 승인 모듈(FilePathCheckerModule): 자동화로 파일을 열 때 한글 보안 알림을 띄우지 않게 한다"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
