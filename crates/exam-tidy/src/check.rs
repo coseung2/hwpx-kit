@@ -70,29 +70,52 @@ pub fn check(pkg: &Hwpx, sec: &str) -> (Exam, Vec<Finding>) {
         for (s, e) in pic::spans(block_xml) {
             let p = pic::Pic::read(&block_xml[s..e], pkg);
             if matches!(p.wrap.as_str(), "SQUARE" | "TIGHT" | "THROUGH") {
-                out.push(f("L5", "error", q, format!("그림 {}이 글자 감싸기({})로 놓여 선지 줄바꿈을 흔듭니다.", p.name, p.wrap)));
+                out.push(f(
+                    "L5",
+                    "error",
+                    q,
+                    format!("그림 {}이 글자 감싸기({})로 놓여 선지 줄바꿈을 흔듭니다.", p.name, p.wrap),
+                ));
             } else if !p.treat_as_char {
                 out.push(f("L5", "warn", q, format!("그림 {}이 글자처럼 취급되지 않습니다(떠 있는 그림).", p.name)));
             }
-            if let Some(d) = p.distortion() {
-                if d > TOLERANCE_DISTORT {
-                    out.push(f("L6", "warn", q, format!("그림 {}의 가로세로 비율이 원본과 {:.0}% 다릅니다.", p.name, d * 100.0)));
-                }
+            if let Some(d) = p.distortion()
+                && d > TOLERANCE_DISTORT
+            {
+                out.push(f(
+                    "L6",
+                    "warn",
+                    q,
+                    format!("그림 {}의 가로세로 비율이 원본과 {:.0}% 다릅니다.", p.name, d * 100.0),
+                ));
             }
             if p.w > lay.col_w {
-                out.push(f("L7", "error", q, format!("그림 {} 폭 {:.0}mm가 단 폭 {:.0}mm보다 큽니다.", p.name, to_mm(p.w), to_mm(lay.col_w))));
+                out.push(f(
+                    "L7",
+                    "error",
+                    q,
+                    format!("그림 {} 폭 {:.0}mm가 단 폭 {:.0}mm보다 큽니다.", p.name, to_mm(p.w), to_mm(lay.col_w)),
+                ));
             }
         }
         // 표 폭
         let mut i = 0;
         while let Some(off) = block_xml[i..].find("<hp:tbl ") {
             let st = i + off;
-            let inline = xml::first_open_tag(&block_xml[st..], "hp:pos").and_then(|(_, t)| xml::attr(t, "treatAsChar")) == Some("1");
-            let sz = if !inline { None } else { xml::first_open_tag(&block_xml[st..], "hp:sz") }.and_then(|(_, t)| xml::attr(t, "width")).and_then(|v| v.parse::<i64>().ok());
-            if let Some(w) = sz {
-                if w > lay.col_w + 10 {
-                    out.push(f("L7", "error", q, format!("표 폭 {:.0}mm가 단 폭 {:.0}mm보다 큽니다.", to_mm(w), to_mm(lay.col_w))));
-                }
+            let inline = xml::first_open_tag(&block_xml[st..], "hp:pos").and_then(|(_, t)| xml::attr(t, "treatAsChar"))
+                == Some("1");
+            let sz = if !inline { None } else { xml::first_open_tag(&block_xml[st..], "hp:sz") }
+                .and_then(|(_, t)| xml::attr(t, "width"))
+                .and_then(|v| v.parse::<i64>().ok());
+            if let Some(w) = sz
+                && w > lay.col_w + 10
+            {
+                out.push(f(
+                    "L7",
+                    "error",
+                    q,
+                    format!("표 폭 {:.0}mm가 단 폭 {:.0}mm보다 큽니다.", to_mm(w), to_mm(lay.col_w)),
+                ));
             }
             i = st + 8;
         }
@@ -109,16 +132,25 @@ pub fn check(pkg: &Hwpx, sec: &str) -> (Exam, Vec<Finding>) {
             Some((xml::attr(t, "top")?.parse().ok()?, xml::attr(t, "bottom")?.parse().ok()?))
         })
         .collect();
-    if let Some(first) = gaps.first() {
-        if gaps.iter().any(|g| (g.0 - first.0).abs() > 142 || (g.1 - first.1).abs() > 142) {
-            out.push(f("L9", "warn", None, "문항 블록마다 위아래 여백이 다릅니다(허용 ±0.5mm).".into()));
-        }
+    if let Some(first) = gaps.first()
+        && gaps.iter().any(|g| (g.0 - first.0).abs() > 142 || (g.1 - first.1).abs() > 142)
+    {
+        out.push(f("L9", "warn", None, "문항 블록마다 위아래 여백이 다릅니다(허용 ±0.5mm).".into()));
     }
     // 쪽 단위
-    for e in pkg.entries.iter().filter(|e| e.name.starts_with("Contents/masterpage") || e.name.starts_with("Contents/section")) {
+    for e in pkg
+        .entries
+        .iter()
+        .filter(|e| e.name.starts_with("Contents/masterpage") || e.name.starts_with("Contents/section"))
+    {
         let x = String::from_utf8_lossy(&e.data);
         if crate::page::total_pages(&x).1 > 0 {
-            out.push(f("L11", "warn", None, format!("쪽번호 옆 전체 쪽수가 숫자로 고정돼 있습니다({}).", e.name.trim_start_matches("Contents/"))));
+            out.push(f(
+                "L11",
+                "warn",
+                None,
+                format!("쪽번호 옆 전체 쪽수가 숫자로 고정돼 있습니다({}).", e.name.trim_start_matches("Contents/")),
+            ));
         }
     }
     let (split_sec, _) = crate::page::split_floating(sec);
@@ -126,9 +158,20 @@ pub fn check(pkg: &Hwpx, sec: &str) -> (Exam, Vec<Finding>) {
         out.push(f("L12", "warn", None, "쪽 아래 상자가 쪽번호 상자와 붙어 있거나 겹칩니다.".into()));
     }
     {
-        let mut probe = Hwpx { entries: pkg.entries.iter().map(|e| hwpx_common::pkg::Entry { name: e.name.clone(), data: e.data.clone(), stored: e.stored }).collect() };
+        let mut probe = Hwpx {
+            entries: pkg
+                .entries
+                .iter()
+                .map(|e| hwpx_common::pkg::Entry { name: e.name.clone(), data: e.data.clone(), stored: e.stored })
+                .collect(),
+        };
         if crate::page::lower_page_number(&mut probe, sec).unwrap_or(0) > 0 {
-            out.push(f("L12", "warn", None, "쪽번호 상자가 본문 영역까지 올라와 단 아래쪽 글과 겹칠 수 있습니다.".into()));
+            out.push(f(
+                "L12",
+                "warn",
+                None,
+                "쪽번호 상자가 본문 영역까지 올라와 단 아래쪽 글과 겹칠 수 있습니다.".into(),
+            ));
         }
     }
     if split_sec.len() != sec.len() {
