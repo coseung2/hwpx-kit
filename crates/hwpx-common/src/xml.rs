@@ -18,10 +18,7 @@ pub fn element_end(s: &str, start: usize, tag: &str) -> Option<usize> {
     let mut i = start;
     while i < s.len() {
         let rest = &s[i..];
-        let next_open = [rest.find(&open_sp), rest.find(&open_gt)]
-            .into_iter()
-            .flatten()
-            .min();
+        let next_open = [rest.find(&open_sp), rest.find(&open_gt)].into_iter().flatten().min();
         let next_close = rest.find(&close);
         match (next_open, next_close) {
             (Some(o), Some(c)) if o < c => {
@@ -51,8 +48,7 @@ pub fn top_level_paras(sec: &str) -> Vec<(usize, usize)> {
     let Some(sec_open) = sec.find("<hs:sec") else { return out };
     let Some(gt) = sec[sec_open..].find('>') else { return out };
     let mut i = sec_open + gt + 1;
-    loop {
-        let Some(off) = sec[i..].find('<') else { break };
+    while let Some(off) = sec[i..].find('<') {
         let p = i + off;
         if sec[p..].starts_with("<hp:p ") {
             match element_end(sec, p, "hp:p") {
@@ -94,10 +90,7 @@ static TAG_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"<[^>]+>").unwrap(
 /// 문단 글자(중첩 제외 여부 선택).
 pub fn text_of(p: &str, include_nested: bool) -> String {
     let src = if include_nested { p.to_string() } else { strip_nested(p) };
-    T_RE.captures_iter(&src)
-        .map(|c| unescape(&TAG_RE.replace_all(&c[1], "")))
-        .collect::<Vec<_>>()
-        .join("")
+    T_RE.captures_iter(&src).map(|c| unescape(&TAG_RE.replace_all(&c[1], ""))).collect::<Vec<_>>().join("")
 }
 
 pub fn unescape(s: &str) -> String {

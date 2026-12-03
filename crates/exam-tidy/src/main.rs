@@ -172,17 +172,38 @@ fn run() -> Result<i32> {
             let (exam, findings) = check::check(&pkg, &sec);
             let errors = findings.iter().filter(|f| f.level == "error").count();
             if json {
-                println!("{}", serde_json::to_string_pretty(&json!({
-                    "questions": exam.blocks.len(), "layout": exam.layout, "findings": findings, "errors": errors
-                }))?);
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&json!({
+                        "questions": exam.blocks.len(), "layout": exam.layout, "findings": findings, "errors": errors
+                    }))?
+                );
             } else {
-                println!("문항 {}개, 단 {}개(단 폭 {:.0}mm, 단 높이 {:.0}mm)", exam.blocks.len(), exam.layout.cols,
-                    model::to_mm(exam.layout.col_w), model::to_mm(exam.layout.col_h));
+                println!(
+                    "문항 {}개, 단 {}개(단 폭 {:.0}mm, 단 높이 {:.0}mm)",
+                    exam.blocks.len(),
+                    exam.layout.cols,
+                    model::to_mm(exam.layout.col_w),
+                    model::to_mm(exam.layout.col_h)
+                );
                 print_findings(&findings);
             }
             Ok(if errors > 0 { 2 } else { 0 })
         }
-        Cmd::Fix { file, output, gap_top_mm, gap_bottom_mm, pic_width_mm, keep_breaks, eq_pt, eq_font, auto_total_pages, hancom, pdf, json } => {
+        Cmd::Fix {
+            file,
+            output,
+            gap_top_mm,
+            gap_bottom_mm,
+            pic_width_mm,
+            keep_breaks,
+            eq_pt,
+            eq_font,
+            auto_total_pages,
+            hancom,
+            pdf,
+            json,
+        } => {
             let out = output.unwrap_or_else(|| default_out(&file, "정리"));
             if same_file(&file, &out) || file == out {
                 bail!("원본을 덮어쓸 수 없습니다. -o로 다른 이름을 주세요.");
@@ -194,52 +215,84 @@ fn run() -> Result<i32> {
             let mut pkg = pkg::Hwpx::from_bytes(&bytes)?;
             let rhwp_before = render::rhwp_pages(&bytes, None).ok();
             let hancom_before = if hancom { Some(render::hancom_pages(&file, None, HANCOM_TIMEOUT)?) } else { None };
-            let opt = fix::FixOptions { gap_top_mm, gap_bottom_mm, pic_width_mm, keep_breaks, eq_pt, eq_font, auto_total_pages };
+            let opt = fix::FixOptions {
+                gap_top_mm,
+                gap_bottom_mm,
+                pic_width_mm,
+                keep_breaks,
+                eq_pt,
+                eq_font,
+                auto_total_pages,
+            };
             let report = fix::fix(&mut pkg, &opt)?;
             pkg.save(&out)?;
             let saved = std::fs::read(&out)?;
             let sec = pkg.text("Contents/section0.xml")?;
             let (_, mut findings) = check::check(&pkg, &sec);
             let rhwp_after = render::rhwp_pages(&saved, None).map_err(|e| e.to_string());
-            let hancom_after = if hancom { Some(render::hancom_pages(&out, pdf.as_deref(), HANCOM_TIMEOUT)?) } else { None };
+            let hancom_after =
+                if hancom { Some(render::hancom_pages(&out, pdf.as_deref(), HANCOM_TIMEOUT)?) } else { None };
             let (before, after) = match (hancom_before, hancom_after) {
                 (Some(b), Some(a)) => (Some(b), Some(a)),
                 _ => (rhwp_before, rhwp_after.as_ref().ok().copied()),
             };
-            if let (Some(b), Some(a)) = (before, after) {
-                if a > b {
-                    findings.push(check::Finding { code: "L4", level: "warn", question: None,
-                        message: format!("쪽수가 {b}쪽에서 {a}쪽으로 늘었습니다.") });
-                }
+            if let (Some(b), Some(a)) = (before, after)
+                && a > b
+            {
+                findings.push(check::Finding {
+                    code: "L4",
+                    level: "warn",
+                    question: None,
+                    message: format!("쪽수가 {b}쪽에서 {a}쪽으로 늘었습니다."),
+                });
             }
-            if let (Some(h), Ok(r)) = (hancom_after, &rhwp_after) {
-                if h != *r {
-                    findings.push(check::Finding { code: "L10", level: "warn", question: None,
-                        message: format!("쪽수가 한글 {h}쪽, rhwp {r}쪽으로 다릅니다. 한글 결과를 기준으로 보세요.") });
-                }
+            if let (Some(h), Ok(r)) = (hancom_after, &rhwp_after)
+                && h != *r
+            {
+                findings.push(check::Finding {
+                    code: "L10",
+                    level: "warn",
+                    question: None,
+                    message: format!("쪽수가 한글 {h}쪽, rhwp {r}쪽으로 다릅니다. 한글 결과를 기준으로 보세요."),
+                });
             }
             let errors = findings.iter().filter(|f| f.level == "error").count();
             if json {
-                println!("{}", serde_json::to_string_pretty(&json!({
-                    "output": out, "report": report, "pages_rhwp_before": rhwp_before,
-                    "pages_rhwp": rhwp_after.as_ref().ok(), "rhwp_error": rhwp_after.as_ref().err(),
-                    "pages_hancom_before": hancom_before, "pages_hancom": hancom_after,
-                    "pdf": pdf, "findings": findings, "errors": errors
-                }))?);
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&json!({
+                        "output": out, "report": report, "pages_rhwp_before": rhwp_before,
+                        "pages_rhwp": rhwp_after.as_ref().ok(), "rhwp_error": rhwp_after.as_ref().err(),
+                        "pages_hancom_before": hancom_before, "pages_hancom": hancom_after,
+                        "pdf": pdf, "findings": findings, "errors": errors
+                    }))?
+                );
             } else {
                 println!("저장: {}", out.display());
-                println!("문항 {}개 중 {}개 블록화, 빈 문단 {}개·수동 나눔 {}개 제거, 그림 {}개 정리",
-                    report.questions, report.wrapped, report.empty_removed, report.breaks_removed, report.pictures_fixed);
-                println!("떠 있는 상자 분리 {}개, 전체 쪽수 자동 번호 {}곳, 쪽번호 상자 내림·옆 상자 올림 {}개",
-                    report.floating_split, report.total_page_fields, report.boxes_raised);
+                println!(
+                    "문항 {}개 중 {}개 블록화, 빈 문단 {}개·수동 나눔 {}개 제거, 그림 {}개 정리",
+                    report.questions,
+                    report.wrapped,
+                    report.empty_removed,
+                    report.breaks_removed,
+                    report.pictures_fixed
+                );
+                println!(
+                    "떠 있는 상자 분리 {}개, 전체 쪽수 자동 번호 {}곳, 쪽번호 상자 내림·옆 상자 올림 {}개",
+                    report.floating_split, report.total_page_fields, report.boxes_raised
+                );
                 let e = &report.equations;
-                println!("수식: 크기 통일 {}개, 글꼴 통일 {}개, 글자처럼 배치 {}개, 선지 표 행 높이 맞춤 {}개",
-                    e.resized, e.refonted, e.inlined, e.choice_rows);
+                println!(
+                    "수식: 크기 통일 {}개, 글꼴 통일 {}개, 글자처럼 배치 {}개, 선지 표 행 높이 맞춤 {}개",
+                    e.resized, e.refonted, e.inlined, e.choice_rows
+                );
                 if !report.too_tall.is_empty() {
                     println!("단보다 길어 블록화하지 않은 문항(R3): {:?}", report.too_tall);
                 }
                 println!("쪽수 rhwp: {:?} → {:?}", rhwp_before, rhwp_after.as_ref().ok());
-                if hancom { println!("쪽수 한글: {:?} → {:?}", hancom_before, hancom_after); }
+                if hancom {
+                    println!("쪽수 한글: {:?} → {:?}", hancom_before, hancom_after);
+                }
                 print_findings(&findings);
             }
             let warn_pages = findings.iter().any(|f| f.code == "L4");
@@ -252,14 +305,21 @@ fn run() -> Result<i32> {
             }
             let pairs: Vec<(String, String)> = pairs
                 .iter()
-                .map(|p| p.split_once('=').map(|(a, b)| (a.to_string(), b.to_string())).ok_or_else(|| anyhow::anyhow!("'{p}': 찾을말=바꿀말 형식이어야 합니다")))
+                .map(|p| {
+                    p.split_once('=')
+                        .map(|(a, b)| (a.to_string(), b.to_string()))
+                        .ok_or_else(|| anyhow::anyhow!("'{p}': 찾을말=바꿀말 형식이어야 합니다"))
+                })
                 .collect::<Result<_>>()?;
             let mut pkg = pkg::Hwpx::open(&file)?;
             let results = replace::replace(&mut pkg, &pairs)?;
             pkg.save(&out)?;
             let pages = if hancom { Some(render::hancom_pages(&out, None, HANCOM_TIMEOUT)?) } else { None };
             if json {
-                println!("{}", serde_json::to_string_pretty(&json!({"output": out, "results": results, "pages_hancom": pages}))?);
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&json!({"output": out, "results": results, "pages_hancom": pages}))?
+                );
             } else {
                 println!("저장: {}", out.display());
                 for r in &results {
@@ -268,14 +328,18 @@ fn run() -> Result<i32> {
                         println!("  못 바꾼 곳(글자 모양 경계): {m}…");
                     }
                 }
-                if let Some(p) = pages { println!("한글 쪽수: {p}"); }
+                if let Some(p) = pages {
+                    println!("한글 쪽수: {p}");
+                }
             }
             Ok(if results.iter().any(|r| !r.missed.is_empty()) { 2 } else { 0 })
         }
         Cmd::Hancom { file, pdf, png } => {
             let n = render::hancom_run(&file, pdf.as_deref(), png.as_deref(), HANCOM_TIMEOUT)?;
             println!("한글 쪽수: {n}");
-            if let Some(p) = pdf { println!("PDF: {}", p.display()); }
+            if let Some(p) = pdf {
+                println!("PDF: {}", p.display());
+            }
             Ok(0)
         }
         Cmd::Render { file, svg } => {
@@ -288,19 +352,37 @@ fn run() -> Result<i32> {
             let conv: Vec<_> = exprs.iter().map(|e| hwpx_common::latex::to_hancom(e)).collect();
             let scripts: Vec<String> = conv.iter().map(|c| c.script.clone()).collect();
             let est: Vec<_> = scripts.iter().map(|s| hwpx_common::equation::estimate(s, base_unit)).collect();
-            let measured = if hancom { Some(render::hancom_measure_equations(&scripts, base_unit, HANCOM_TIMEOUT)?) } else { None };
-            let rows: Vec<_> = exprs.iter().enumerate().map(|(i, e)| json!({
-                "latex": e, "script": conv[i].script, "unknown": conv[i].unknown,
-                "estimate": est[i], "hancom": measured.as_ref().map(|m| m[i]),
-            })).collect();
+            let measured = if hancom {
+                Some(render::hancom_measure_equations(&scripts, base_unit, HANCOM_TIMEOUT)?)
+            } else {
+                None
+            };
+            let rows: Vec<_> = exprs
+                .iter()
+                .enumerate()
+                .map(|(i, e)| {
+                    json!({
+                        "latex": e, "script": conv[i].script, "unknown": conv[i].unknown,
+                        "estimate": est[i], "hancom": measured.as_ref().map(|m| m[i]),
+                    })
+                })
+                .collect();
             if json {
                 println!("{}", serde_json::to_string_pretty(&rows)?);
             } else {
                 for (i, e) in exprs.iter().enumerate() {
-                    println!("{e}
-  → {}", conv[i].script);
-                    if !conv[i].unknown.is_empty() { println!("  모르는 명령: {:?}", conv[i].unknown); }
-                    let m = measured.as_ref().map(|m| format!("  한글 {}×{} 기준선 {}%", m[i].width, m[i].height, m[i].baseline)).unwrap_or_default();
+                    println!(
+                        "{e}
+  → {}",
+                        conv[i].script
+                    );
+                    if !conv[i].unknown.is_empty() {
+                        println!("  모르는 명령: {:?}", conv[i].unknown);
+                    }
+                    let m = measured
+                        .as_ref()
+                        .map(|m| format!("  한글 {}×{} 기준선 {}%", m[i].width, m[i].height, m[i].baseline))
+                        .unwrap_or_default();
                     println!("  rhwp {}×{} 기준선 {}%{}", est[i].width, est[i].height, est[i].baseline, m);
                 }
             }
@@ -344,12 +426,26 @@ fn run() -> Result<i32> {
             println!("{:?}", exam.layout);
             for (i, p) in exam.paras.iter().enumerate() {
                 let t: String = p.text.chars().take(40).collect();
-                println!("{i:3} q={:?} w={} empty={} cb={} colpr={} h={:?} {}", p.qnum, p.wrapped as u8, p.empty as u8,
-                    p.col_break as u8, p.top_colpr as u8, p.height.map(|h| format!("{:.1}mm", model::to_mm(h))), t);
+                println!(
+                    "{i:3} q={:?} w={} empty={} cb={} colpr={} h={:?} {}",
+                    p.qnum,
+                    p.wrapped as u8,
+                    p.empty as u8,
+                    p.col_break as u8,
+                    p.top_colpr as u8,
+                    p.height.map(|h| format!("{:.1}mm", model::to_mm(h))),
+                    t
+                );
             }
             println!("tail_start={}", exam.tail_start);
             for b in &exam.blocks {
-                println!("Q{} paras {}..{} h={:?}", b.qnum, b.first, b.last, exam.block_height(b).map(|h| format!("{:.1}mm", model::to_mm(h))));
+                println!(
+                    "Q{} paras {}..{} h={:?}",
+                    b.qnum,
+                    b.first,
+                    b.last,
+                    exam.block_height(b).map(|h| format!("{:.1}mm", model::to_mm(h)))
+                );
             }
             Ok(0)
         }

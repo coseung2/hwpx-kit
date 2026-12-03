@@ -26,7 +26,11 @@ pub fn split_math(line: &str) -> Vec<Piece> {
             chars.next();
         } else if c == '$' {
             if !buf.is_empty() {
-                out.push(if in_math { Piece::Math(std::mem::take(&mut buf)) } else { Piece::Text(std::mem::take(&mut buf)) });
+                out.push(if in_math {
+                    Piece::Math(std::mem::take(&mut buf))
+                } else {
+                    Piece::Text(std::mem::take(&mut buf))
+                });
             }
             in_math = !in_math;
         } else {
@@ -71,13 +75,20 @@ pub fn append(pkg: &mut Hwpx, lines: &[String], sizes: &[EqSize], base_unit: u32
     let last = &sec[ls..le];
     let open = last[..last.find('>').unwrap() + 1].to_string();
     let open = xml::set_attr(&xml::set_attr(&open, "pageBreak", "0"), "columnBreak", "0");
-    let charpr = Regex::new(r#"<hp:run charPrIDRef="(\d+)""#).unwrap().captures(last).map(|c| c[1].to_string()).unwrap_or("0".into());
+    let charpr = Regex::new(r#"<hp:run charPrIDRef="(\d+)""#)
+        .unwrap()
+        .captures(last)
+        .map(|c| c[1].to_string())
+        .unwrap_or("0".into());
     let id_re = Regex::new(r#"<hp:(?:tbl|pic|equation|rect) id="(\d+)""#).unwrap();
-    let mut next_id = id_re.captures_iter(&sec).filter_map(|c| c[1].parse::<u64>().ok()).max().unwrap_or(1_263_000_000) + 1;
+    let mut next_id =
+        id_re.captures_iter(&sec).filter_map(|c| c[1].parse::<u64>().ok()).max().unwrap_or(1_263_000_000) + 1;
     let z_re = Regex::new(r#"zOrder="(\d+)""#).unwrap();
-    let mut next_z = z_re.captures_iter(&sec).filter_map(|c| c[1].parse::<u64>().ok()).max().map(|z| z + 1).unwrap_or(0);
+    let mut next_z =
+        z_re.captures_iter(&sec).filter_map(|c| c[1].parse::<u64>().ok()).max().map(|z| z + 1).unwrap_or(0);
     // 틀의 마지막 문단이 빈 문단이면 그 자리에 넣는다
-    let last_empty = xml::text_of(last, true).trim().is_empty() && !last.contains("<hp:ctrl>") && !last.contains("<hp:tbl ");
+    let last_empty =
+        xml::text_of(last, true).trim().is_empty() && !last.contains("<hp:ctrl>") && !last.contains("<hp:tbl ");
     let mut k = 0;
     let mut built = String::new();
     for l in lines {

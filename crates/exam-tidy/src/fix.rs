@@ -2,8 +2,8 @@
 
 use crate::model::{Exam, mm, to_mm};
 use crate::pic;
-use hwpx_common::{pkg::Hwpx, xml};
 use anyhow::Result;
+use hwpx_common::{pkg::Hwpx, xml};
 use regex::Regex;
 use serde::Serialize;
 
@@ -58,7 +58,9 @@ fn borderless_fill(header: &mut String) -> String {
         header.insert_str(p, &new);
         let cnt = Regex::new(r#"<hh:borderFills itemCnt="(\d+)""#).unwrap();
         *header = cnt
-            .replace(header, |c: &regex::Captures| format!("<hh:borderFills itemCnt=\"{}\"", c[1].parse::<u32>().unwrap_or(0) + 1))
+            .replace(header, |c: &regex::Captures| {
+                format!("<hh:borderFills itemCnt=\"{}\"", c[1].parse::<u32>().unwrap_or(0) + 1)
+            })
             .into_owned();
     }
     id.to_string()
@@ -86,9 +88,18 @@ fn split_paras(s: &str) -> Vec<String> {
 
 fn is_empty_para(p: &str) -> bool {
     xml::text_of(p, false).trim().is_empty()
-        && !["<hp:tbl ", "<hp:pic ", "<hp:rect ", "<hp:ctrl>", "<hp:equation ", "<hp:container ", "<hp:ole ", "<hp:line "]
-            .iter()
-            .any(|t| p.contains(t))
+        && ![
+            "<hp:tbl ",
+            "<hp:pic ",
+            "<hp:rect ",
+            "<hp:ctrl>",
+            "<hp:equation ",
+            "<hp:container ",
+            "<hp:ole ",
+            "<hp:line ",
+        ]
+        .iter()
+        .any(|t| p.contains(t))
 }
 
 pub fn fix(pkg: &mut Hwpx, opt: &FixOptions) -> Result<FixReport> {
@@ -108,7 +119,8 @@ pub fn fix(pkg: &mut Hwpx, opt: &FixOptions) -> Result<FixReport> {
     rep.questions = exam.blocks.len();
 
     let id_re = Regex::new(r#"<hp:(?:tbl|pic|rect|container) id="(\d+)""#).unwrap();
-    let mut next_id: u64 = id_re.captures_iter(&sec).filter_map(|c| c[1].parse::<u64>().ok()).max().unwrap_or(1_900_000_000) + 1;
+    let mut next_id: u64 =
+        id_re.captures_iter(&sec).filter_map(|c| c[1].parse::<u64>().ok()).max().unwrap_or(1_900_000_000) + 1;
     let z_re = Regex::new(r#"zOrder="(\d+)""#).unwrap();
     let mut next_z: u64 = z_re.captures_iter(&sec).filter_map(|c| c[1].parse::<u64>().ok()).max().unwrap_or(0) + 1;
     let charpr_re = Regex::new(r#"<hp:run charPrIDRef="(\d+)""#).unwrap();

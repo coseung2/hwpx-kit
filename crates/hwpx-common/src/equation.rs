@@ -62,7 +62,9 @@ pub struct EqInfo {
 
 pub fn read(eq: &str) -> EqInfo {
     let open = &eq[..eq.find('>').unwrap_or(eq.len() - 1) + 1];
-    let num = |t: Option<(usize, &str)>, a: &str| t.and_then(|(_, t)| xml::attr(t, a)).and_then(|v| v.parse::<i64>().ok()).unwrap_or(0);
+    let num = |t: Option<(usize, &str)>, a: &str| {
+        t.and_then(|(_, t)| xml::attr(t, a)).and_then(|v| v.parse::<i64>().ok()).unwrap_or(0)
+    };
     let sz = xml::first_open_tag(eq, "hp:sz");
     let script = eq
         .find("<hp:script>")

@@ -28,8 +28,11 @@ fn short(s: &str) -> String {
     if s.chars().count() > 24 { format!("{t}…") } else { t }
 }
 
-/// 선지 표: 첫 열에 ①~⑤가 있는 표. (표 시작 위치, 끝, 행 높이들)
-fn choice_tables(sec: &str) -> Vec<(usize, usize, Vec<(usize, i64)>)> {
+/// 선지 표 하나: (표 시작 위치, 끝, (행 위치, 행 높이)들)
+type ChoiceTable = (usize, usize, Vec<(usize, i64)>);
+
+/// 선지 표: 첫 열에 ①~⑤가 있는 표.
+fn choice_tables(sec: &str) -> Vec<ChoiceTable> {
     let mut out = Vec::new();
     let mut i = 0;
     while let Some(off) = sec[i..].find("<hp:tbl ") {
@@ -61,32 +64,65 @@ fn choice_tables(sec: &str) -> Vec<(usize, usize, Vec<(usize, i64)>)> {
 
 pub fn check(sec: &str) -> Vec<Finding> {
     let mut out = Vec::new();
-    let eqs: Vec<equation::EqInfo> = equation::spans(sec).into_iter().map(|(s, e)| equation::read(&sec[s..e])).collect();
+    let eqs: Vec<equation::EqInfo> =
+        equation::spans(sec).into_iter().map(|(s, e)| equation::read(&sec[s..e])).collect();
     if !eqs.is_empty() {
         let unit = mode(eqs.iter().map(|e| e.base_unit)).unwrap_or(1000);
         let font = mode(eqs.iter().map(|e| e.font.clone())).unwrap_or_default();
         let off_size: Vec<_> = eqs.iter().filter(|e| e.base_unit != unit).collect();
         if !off_size.is_empty() {
-            out.push(f("L14", "warn", format!(
-                "수식 {}개의 크기가 다른 수식들({:.1}pt)과 다릅니다. 예: {} ({:.1}pt)",
-                off_size.len(), unit as f64 / 100.0, short(&off_size[0].script), off_size[0].base_unit as f64 / 100.0
-            )));
+            out.push(f(
+                "L14",
+                "warn",
+                format!(
+                    "수식 {}개의 크기가 다른 수식들({:.1}pt)과 다릅니다. 예: {} ({:.1}pt)",
+                    off_size.len(),
+                    unit as f64 / 100.0,
+                    short(&off_size[0].script),
+                    off_size[0].base_unit as f64 / 100.0
+                ),
+            ));
         }
         let off_font: Vec<_> = eqs.iter().filter(|e| e.font != font).collect();
         if !off_font.is_empty() {
-            out.push(f("L15", "warn", format!("수식 {}개의 글꼴이 다른 수식들({font})과 다릅니다. 예: {} ({})", off_font.len(), short(&off_font[0].script), off_font[0].font)));
+            out.push(f(
+                "L15",
+                "warn",
+                format!(
+                    "수식 {}개의 글꼴이 다른 수식들({font})과 다릅니다. 예: {} ({})",
+                    off_font.len(),
+                    short(&off_font[0].script),
+                    off_font[0].font
+                ),
+            ));
         }
         let floating: Vec<_> = eqs.iter().filter(|e| !e.treat_as_char).collect();
         if !floating.is_empty() {
-            out.push(f("L16", "error", format!("떠 있는 수식이 {}개 있습니다(글자처럼 취급 아님). 예: {}", floating.len(), short(&floating[0].script))));
+            out.push(f(
+                "L16",
+                "error",
+                format!(
+                    "떠 있는 수식이 {}개 있습니다(글자처럼 취급 아님). 예: {}",
+                    floating.len(),
+                    short(&floating[0].script)
+                ),
+            ));
         }
     }
     for (_, _, rows) in choice_tables(sec) {
         let hs: Vec<i64> = rows.iter().map(|r| r.1).collect();
-        if let (Some(mx), Some(mn)) = (hs.iter().max(), hs.iter().min()) {
-            if mx - mn > 141 {
-                out.push(f("L17", "warn", format!("수식이 든 선지 표의 행 높이가 서로 다릅니다({:.1}~{:.1}mm).", hwpx_common::to_mm(*mn), hwpx_common::to_mm(*mx))));
-            }
+        if let (Some(mx), Some(mn)) = (hs.iter().max(), hs.iter().min())
+            && mx - mn > 141
+        {
+            out.push(f(
+                "L17",
+                "warn",
+                format!(
+                    "수식이 든 선지 표의 행 높이가 서로 다릅니다({:.1}~{:.1}mm).",
+                    hwpx_common::to_mm(*mn),
+                    hwpx_common::to_mm(*mx)
+                ),
+            ));
         }
     }
     // 글자로 흉내 낸 수식: 본문 글자에 ^ 또는 _ (예: x^2, h_0)
@@ -97,7 +133,15 @@ pub fn check(sec: &str) -> Vec<Finding> {
         .filter(|t| regex::Regex::new(r"[A-Za-z0-9)]\s?[\^_]\s?[{A-Za-z0-9(]").unwrap().is_match(t))
         .collect();
     if !fake.is_empty() {
-        out.push(f("L18", "warn", format!("본문 글자에 ^ 또는 _로 쓴 수식이 {}곳 있습니다. 수식 개체로 바꾸세요. 예: {}", fake.len(), short(&fake[0]))));
+        out.push(f(
+            "L18",
+            "warn",
+            format!(
+                "본문 글자에 ^ 또는 _로 쓴 수식이 {}곳 있습니다. 수식 개체로 바꾸세요. 예: {}",
+                fake.len(),
+                short(&fake[0])
+            ),
+        ));
     }
     out
 }
@@ -119,7 +163,10 @@ pub fn fix(sec: &str, base_unit: Option<u32>, font: Option<&str>) -> (String, Eq
     }
     let infos: Vec<equation::EqInfo> = spans.iter().map(|&(s, e)| equation::read(&sec[s..e])).collect();
     let unit = base_unit.or_else(|| mode(infos.iter().map(|e| e.base_unit))).unwrap_or(1000);
-    let font = font.map(|s| s.to_string()).or_else(|| mode(infos.iter().map(|e| e.font.clone()))).unwrap_or(equation::DEFAULT_FONT.into());
+    let font = font
+        .map(|s| s.to_string())
+        .or_else(|| mode(infos.iter().map(|e| e.font.clone())))
+        .unwrap_or(equation::DEFAULT_FONT.into());
     let mut out = String::with_capacity(sec.len());
     let mut last = 0;
     for (k, &(s, e)) in spans.iter().enumerate() {
@@ -131,7 +178,9 @@ pub fn fix(sec: &str, base_unit: Option<u32>, font: Option<&str>) -> (String, Eq
             let r = unit as f64 / info.base_unit as f64;
             let (w, h) = ((info.width as f64 * r).round() as i64, (info.height as f64 * r).round() as i64);
             x = xml::map_open_tags(&x, "hp:equation", |t| xml::set_attr(t, "baseUnit", &unit.to_string()));
-            x = xml::map_open_tags(&x, "hp:sz", |t| xml::set_attr(&xml::set_attr(t, "width", &w.to_string()), "height", &h.to_string()));
+            x = xml::map_open_tags(&x, "hp:sz", |t| {
+                xml::set_attr(&xml::set_attr(t, "width", &w.to_string()), "height", &h.to_string())
+            });
             rep.resized += 1;
         }
         if info.font != font {

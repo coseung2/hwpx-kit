@@ -26,7 +26,9 @@ param([string]$In, [string]$Pdf, [string]$PngDir)
 $ErrorActionPreference = 'Stop'
 $hwp = New-Object -ComObject HWPFrame.HwpObject
 try {
-  try { [void]$hwp.RegisterModule('FilePathCheckDLL', 'FilePathCheckerModule') } catch {}
+  $secOk = $false
+  try { $secOk = [bool]$hwp.RegisterModule('FilePathCheckDLL', 'FilePathCheckerModule') } catch {}
+  if (-not $secOk) { [Console]::Error.WriteLine('WARN: 보안 모듈 등록 실패 - 한글 보안 알림이 뜰 수 있습니다') }
   try { $hwp.XHwpWindows.Item(0).Visible = $false } catch {}
   if (-not $hwp.Open($In, 'HWPX', 'forceopen:true;suspendpassword:true')) { throw "open failed" }
   $pages = $hwp.PageCount
@@ -53,6 +55,91 @@ pub fn hancom_available() -> bool {
         .unwrap_or(false)
 }
 
+// ---------- 한글 자동화 보안 승인 모듈 ----------
+//
+// 한글은 자동화로 파일을 열 때 등록된 보안 모듈이 없으면 매번 보안 알림 창을 띄운다.
+// 저장소의 crates/hancom-security로 만든 DLL(x86·x64)을 실행 파일에 넣어 두고,
+// 처음 한글을 쓸 때 %LOCALAPPDATA%\hwpx-kit에 풀어 HKCU에 등록한다. 관리자 권한은 필요 없다.
+
+const MODULES_KEY: &str = r"HKCU\Software\HNC\HwpAutomation\Modules";
+/// `RegisterModule("FilePathCheckDLL", MODULE_NAME)`에 쓰는 레지스트리 값 이름
+const MODULE_NAME: &str = "FilePathCheckerModule";
+const DLL_X86: &[u8] = include_bytes!("../../../assets/hancom-security/hancom-security-x86.dll");
+const DLL_X64: &[u8] = include_bytes!("../../../assets/hancom-security/hancom-security-x64.dll");
+
+/// `reg query`로 REG_SZ 값 하나를 읽는다. `value`가 None이면 기본값.
+fn reg_sz(key: &str, value: Option<&str>) -> Option<String> {
+    let mut cmd = Command::new("reg");
+    cmd.args(["query", key]);
+    match value {
+        Some(v) => cmd.args(["/v", v]),
+        None => cmd.arg("/ve"),
+    };
+    let out = cmd.output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    text.lines().find_map(|l| l.split_once("REG_SZ").map(|(_, v)| v.trim().to_string()))
+}
+
+/// 자동화로 실행되는 Hwp.exe가 64비트인지. 알 수 없으면 32비트로 본다(한글 2022·2024 기본).
+fn hwp_is_64bit() -> bool {
+    let exe = reg_sz(r"HKCR\HWPFrame.HwpObject\CLSID", None)
+        .and_then(|clsid| reg_sz(&format!(r"HKCR\CLSID\{clsid}\LocalServer32"), None))
+        .map(|cmd| {
+            let cmd = cmd.trim();
+            if let Some(rest) = cmd.strip_prefix('"') {
+                rest.split('"').next().unwrap_or("").to_string()
+            } else {
+                let lower = cmd.to_lowercase();
+                lower.find(".exe").map(|i| cmd[..i + 4].to_string()).unwrap_or_else(|| cmd.to_string())
+            }
+        });
+    let Some(head) = exe.and_then(|p| std::fs::read(p).ok()) else { return false };
+    let Some(pe) = head.get(0x3c..0x40).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize) else {
+        return false;
+    };
+    head.get(pe + 4..pe + 6).map(|m| u16::from_le_bytes([m[0], m[1]]) == 0x8664).unwrap_or(false)
+}
+
+/// 한글 자동화 보안 모듈이 등록돼 있게 한다. 반환: 이번에 새로 풀었거나 등록했으면 그 경로.
+///
+/// 다른 프로그램이 등록한 모듈(우리 폴더 밖, 파일 있음)이 이미 있으면 그대로 둔다.
+pub fn ensure_security_module() -> Result<Option<std::path::PathBuf>> {
+    let home = std::env::var_os("LOCALAPPDATA")
+        .map(|d| Path::new(&d).join("hwpx-kit"))
+        .context("LOCALAPPDATA 환경 변수가 없습니다")?;
+    let registered = reg_sz(MODULES_KEY, Some(MODULE_NAME)).map(std::path::PathBuf::from);
+    if let Some(r) = &registered
+        && r.is_file()
+        && !r.starts_with(&home)
+    {
+        return Ok(None);
+    }
+    let (name, bytes) =
+        if hwp_is_64bit() { ("hancom-security-x64.dll", DLL_X64) } else { ("hancom-security-x86.dll", DLL_X86) };
+    let dll = home.join(name);
+    let mut changed = false;
+    if std::fs::read(&dll).ok().as_deref() != Some(bytes) {
+        std::fs::create_dir_all(&home)?;
+        std::fs::write(&dll, bytes).with_context(|| format!("{} 쓰기 실패", dll.display()))?;
+        changed = true;
+    }
+    if registered.as_deref() != Some(dll.as_path()) {
+        let st = Command::new("reg")
+            .args(["add", MODULES_KEY, "/v", MODULE_NAME, "/t", "REG_SZ", "/d"])
+            .arg(&dll)
+            .arg("/f")
+            .output()?;
+        if !st.status.success() {
+            bail!("보안 모듈 레지스트리 등록 실패: {}", String::from_utf8_lossy(&st.stderr).trim());
+        }
+        changed = true;
+    }
+    Ok(changed.then_some(dll))
+}
+
 /// 한글로 열어 쪽수를 세고, 원하면 PDF로 저장한다.
 pub fn hancom_pages(input: &Path, pdf: Option<&Path>, timeout: Duration) -> Result<u32> {
     hancom_run(input, pdf, None, timeout)
@@ -62,6 +149,11 @@ pub fn hancom_pages(input: &Path, pdf: Option<&Path>, timeout: Duration) -> Resu
 pub fn hancom_run(input: &Path, pdf: Option<&Path>, png_dir: Option<&Path>, timeout: Duration) -> Result<u32> {
     if !hancom_available() {
         bail!("이 PC에 한글(HWPFrame.HwpObject) 자동화가 없습니다.");
+    }
+    match ensure_security_module() {
+        Ok(Some(p)) => eprintln!("한글 보안 모듈을 등록했습니다: {}", p.display()),
+        Ok(None) => {}
+        Err(e) => eprintln!("경고: {e:#} (한글 보안 알림이 뜰 수 있습니다)"),
     }
     let script = std::env::temp_dir().join("exam-tidy-hancom.ps1");
     // PowerShell 5는 BOM 있는 UTF-8이어야 한글 경로를 읽는다
@@ -94,6 +186,9 @@ pub fn hancom_run(input: &Path, pdf: Option<&Path>, png_dir: Option<&Path>, time
     }
     let out = child.wait_with_output()?;
     let stdout = String::from_utf8_lossy(&out.stdout);
+    for w in String::from_utf8_lossy(&out.stderr).lines().filter_map(|l| l.trim().strip_prefix("WARN: ")) {
+        eprintln!("경고: {w}");
+    }
     let pages = stdout
         .lines()
         .find_map(|l| l.trim().strip_prefix("PAGES=").and_then(|v| v.parse().ok()))
@@ -124,7 +219,11 @@ try {
 "#;
 
 /// 한글에 수식을 만들게 해서 한글이 정한 크기·기준선을 잰다. 순서는 입력 순서와 같다.
-pub fn hancom_measure_equations(scripts: &[String], base_unit: u32, timeout: Duration) -> Result<Vec<crate::equation::EqSize>> {
+pub fn hancom_measure_equations(
+    scripts: &[String],
+    base_unit: u32,
+    timeout: Duration,
+) -> Result<Vec<crate::equation::EqSize>> {
     if !hancom_available() {
         bail!("이 PC에 한글(HWPFrame.HwpObject) 자동화가 없습니다.");
     }

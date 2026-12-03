@@ -27,11 +27,7 @@ impl Hwpx {
             let name = f.name()?.to_string();
             let mut data = Vec::new();
             f.read_to_end(&mut data)?;
-            entries.push(Entry {
-                name,
-                stored: f.compression() == zip::CompressionMethod::Stored,
-                data,
-            });
+            entries.push(Entry { name, stored: f.compression() == zip::CompressionMethod::Stored, data });
         }
         if !entries.iter().any(|e| e.name == "Contents/section0.xml") {
             bail!("Contents/section0.xml 이 없음: HWPX 시험지가 아닌 것 같음");
@@ -61,15 +57,17 @@ impl Hwpx {
             .filter(|e| e.name.starts_with("Contents/section") && e.name.ends_with(".xml"))
             .map(|e| e.name.clone())
             .collect();
-        v.sort_by_key(|n| n.trim_start_matches("Contents/section").trim_end_matches(".xml").parse::<u32>().unwrap_or(0));
+        v.sort_by_key(|n| {
+            n.trim_start_matches("Contents/section").trim_end_matches(".xml").parse::<u32>().unwrap_or(0)
+        });
         v
     }
 
     /// binaryItemIDRef(예: image3) → BinData 항목.
     pub fn bin_item(&self, id: &str) -> Option<&Entry> {
-        self.entries.iter().find(|e| {
-            e.name.starts_with("BinData/") && e.name["BinData/".len()..].split('.').next() == Some(id)
-        })
+        self.entries
+            .iter()
+            .find(|e| e.name.starts_with("BinData/") && e.name["BinData/".len()..].split('.').next() == Some(id))
     }
 
     pub fn to_bytes(&self) -> Result<Vec<u8>> {

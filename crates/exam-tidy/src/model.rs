@@ -24,7 +24,8 @@ impl Layout {
         let page = xml::first_open_tag(sec, "hp:pagePr");
         let margin = xml::first_open_tag(sec, "hp:margin");
         let (w, h) = (num(page, "width", 59528), num(page, "height", 84188));
-        let (l, r, t, b) = (num(margin, "left", 0), num(margin, "right", 0), num(margin, "top", 0), num(margin, "bottom", 0));
+        let (l, r, t, b) =
+            (num(margin, "left", 0), num(margin, "right", 0), num(margin, "top", 0), num(margin, "bottom", 0));
         let (hd, ft) = (num(margin, "header", 0), num(margin, "footer", 0));
         // 본문 단 정의는 첫 최상위 문단의 직속 colPr
         let paras = xml::top_level_paras(sec);
@@ -46,8 +47,21 @@ impl Layout {
 
 static QNUM_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s*(\d{1,2})\.(?:\s|$)").unwrap());
 const OBJECT_TAGS: &[&str] = &[
-    "<hp:tbl ", "<hp:pic ", "<hp:rect ", "<hp:ellipse ", "<hp:line ", "<hp:container ", "<hp:equation ", "<hp:ole ",
-    "<hp:ctrl>", "<hp:textart ", "<hp:polygon ", "<hp:curve ", "<hp:arc ", "<hp:connectLine ", "<hp:secPr ",
+    "<hp:tbl ",
+    "<hp:pic ",
+    "<hp:rect ",
+    "<hp:ellipse ",
+    "<hp:line ",
+    "<hp:container ",
+    "<hp:equation ",
+    "<hp:ole ",
+    "<hp:ctrl>",
+    "<hp:textart ",
+    "<hp:polygon ",
+    "<hp:curve ",
+    "<hp:arc ",
+    "<hp:connectLine ",
+    "<hp:secPr ",
 ];
 
 #[derive(Debug, Clone)]
@@ -81,11 +95,12 @@ pub fn read_paras(sec: &str) -> Vec<Para> {
             let mut qnum = QNUM_RE.captures(&text).and_then(|c| c[1].parse().ok());
             let mut wrapped = false;
             let is_wrapper = text.trim().is_empty() && is_wrapper_para(p);
-            if qnum.is_none() && is_wrapper {
-                if let Some(n) = wrapper_qnum(p) {
-                    qnum = Some(n);
-                    wrapped = true;
-                }
+            if qnum.is_none()
+                && is_wrapper
+                && let Some(n) = wrapper_qnum(p)
+            {
+                qnum = Some(n);
+                wrapped = true;
             }
             let height = xml::para_height(p).or_else(|| Some(estimate_height(p, &text)));
             Para {
@@ -118,9 +133,15 @@ fn estimate_height(p: &str, text: &str) -> i64 {
             // 최상위(중첩 아님) 개체만
             let before = &p[..st];
             if before.matches("<hp:subList").count() == before.matches("</hp:subList>").count() {
-                let h = xml::first_open_tag(&p[st..], "hp:sz").and_then(|(_, t)| xml::attr(t, "height")).and_then(|v| v.parse::<i64>().ok()).unwrap_or(0);
+                let h = xml::first_open_tag(&p[st..], "hp:sz")
+                    .and_then(|(_, t)| xml::attr(t, "height"))
+                    .and_then(|v| v.parse::<i64>().ok())
+                    .unwrap_or(0);
                 let m = xml::first_open_tag(&p[st..], "hp:outMargin")
-                    .map(|(_, t)| xml::attr(t, "top").and_then(|v| v.parse::<i64>().ok()).unwrap_or(0) + xml::attr(t, "bottom").and_then(|v| v.parse::<i64>().ok()).unwrap_or(0))
+                    .map(|(_, t)| {
+                        xml::attr(t, "top").and_then(|v| v.parse::<i64>().ok()).unwrap_or(0)
+                            + xml::attr(t, "bottom").and_then(|v| v.parse::<i64>().ok()).unwrap_or(0)
+                    })
                     .unwrap_or(0);
                 objs += h + m;
             }
@@ -135,14 +156,19 @@ fn estimate_height(p: &str, text: &str) -> i64 {
 
 fn is_wrapper_para(p: &str) -> bool {
     let Some((_, tbl)) = xml::first_open_tag(p, "hp:tbl") else { return false };
-    xml::attr(tbl, "rowCnt") == Some("1") && xml::attr(tbl, "colCnt") == Some("1") && xml::attr(tbl, "pageBreak") == Some("NONE")
+    xml::attr(tbl, "rowCnt") == Some("1")
+        && xml::attr(tbl, "colCnt") == Some("1")
+        && xml::attr(tbl, "pageBreak") == Some("NONE")
         && xml::strip_nested(p).matches("<hp:tbl ").count() == 1
 }
 
 /// 문단이 "1행 1열·쪼개짐 없음" 표 하나로 감싼 문항이면 그 번호.
 fn wrapper_qnum(p: &str) -> Option<u32> {
     let (st, tbl) = xml::first_open_tag(p, "hp:tbl")?;
-    if xml::attr(tbl, "rowCnt") != Some("1") || xml::attr(tbl, "colCnt") != Some("1") || xml::attr(tbl, "pageBreak") != Some("NONE") {
+    if xml::attr(tbl, "rowCnt") != Some("1")
+        || xml::attr(tbl, "colCnt") != Some("1")
+        || xml::attr(tbl, "pageBreak") != Some("NONE")
+    {
         return None;
     }
     let end = xml::element_end(p, st, "hp:tbl")?;
@@ -187,7 +213,9 @@ impl Exam {
             if tail_start == paras.len() {
                 // 확인 사항 상자가 따로 있는 문단
                 for i in (last_q + 1..paras.len()).rev() {
-                    if paras[i].text.is_empty() && hwpx_common::xml::text_of(&sec[paras[i].start..paras[i].end], true).contains("확인 사항") {
+                    if paras[i].text.is_empty()
+                        && hwpx_common::xml::text_of(&sec[paras[i].start..paras[i].end], true).contains("확인 사항")
+                    {
                         tail_start = i;
                     }
                 }

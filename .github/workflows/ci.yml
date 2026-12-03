@@ -1,0 +1,56 @@
+# PR과 develop·main 푸시마다 포맷·린트·테스트·릴리스 빌드를 확인한다.
+# 브랜치 보호의 필수 검사 이름은 아래 job 이름 `check`이다.
+name: CI
+
+on:
+  pull_request:
+    branches: [develop, main]
+  push:
+    branches: [develop, main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: 포맷
+        run: cargo fmt --all --check
+
+      - name: 린트
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: 테스트
+        run: cargo test --workspace
+
+      - name: 릴리스 빌드
+        run: cargo build --release --workspace
+
+      - name: 실행 확인
+        shell: pwsh
+        run: |
+          ./target/release/exam-tidy.exe --version
+          if ($LASTEXITCODE -ne 0) { throw 'exam-tidy 실행 실패' }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: exam-tidy-win-x64
+          path: target/release/exam-tidy.exe
+          retention-days: 7
