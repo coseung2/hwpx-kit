@@ -1,16 +1,10 @@
 //! 시험지 구조 읽기: 쪽·단 치수, 최상위 문단, 문항 블록.
 
-use crate::xml;
+use hwpx_common::xml;
 use regex::Regex;
 use std::sync::LazyLock;
 
-pub const MM: f64 = 283.465;
-pub fn mm(v: f64) -> i64 {
-    (v * MM).round() as i64
-}
-pub fn to_mm(u: i64) -> f64 {
-    u as f64 / MM
-}
+pub use hwpx_common::{mm, to_mm};
 
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct Layout {
@@ -193,7 +187,7 @@ impl Exam {
             if tail_start == paras.len() {
                 // 확인 사항 상자가 따로 있는 문단
                 for i in (last_q + 1..paras.len()).rev() {
-                    if paras[i].text.is_empty() && crate::xml::text_of(&sec[paras[i].start..paras[i].end], true).contains("확인 사항") {
+                    if paras[i].text.is_empty() && hwpx_common::xml::text_of(&sec[paras[i].start..paras[i].end], true).contains("확인 사항") {
                         tail_start = i;
                     }
                 }

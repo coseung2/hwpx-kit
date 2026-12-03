@@ -1,0 +1,17 @@
+[package]
+name = "exam-tidy"
+description = "시험지 HWPX 조판 점검·정리 도구"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+publish = false
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+hwpx-common.workspace = true
+regex.workspace = true
+serde.workspace = true
+serde_json.workspace = true

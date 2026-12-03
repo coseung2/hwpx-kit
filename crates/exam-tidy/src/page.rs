@@ -1,6 +1,7 @@
 //! 쪽 단위 정리: 떠 있는 상자 분리, 전체 쪽수 자동 번호, 쪽번호와 붙은 상자 올리기.
 
-use crate::{model::mm, pkg::Hwpx, xml};
+use crate::model::mm;
+use hwpx_common::{pkg::Hwpx, xml};
 use anyhow::Result;
 use regex::Regex;
 

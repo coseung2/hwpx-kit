@@ -1,6 +1,6 @@
 //! 그림(hp:pic) 읽기와 크기·배치 고치기 (규칙 R5·R6).
 
-use crate::{pkg::Hwpx, xml};
+use hwpx_common::{pkg::Hwpx, xml};
 
 #[derive(Debug, Clone)]
 pub struct Pic {
@@ -23,7 +23,7 @@ impl Pic {
     pub fn read(pic: &str, pkg: &Hwpx) -> Pic {
         let open = &pic[..pic.find('>').unwrap() + 1];
         let id = xml::first_open_tag(pic, "hc:img").and_then(|(_, t)| xml::attr(t, "binaryItemIDRef")).unwrap_or("");
-        let px = pkg.bin_item(id).and_then(|e| crate::pkg::image_px(&e.data));
+        let px = pkg.bin_item(id).and_then(|e| hwpx_common::pkg::image_px(&e.data));
         let (dw, dh) = (num(pic, "hp:imgDim", "dimwidth"), num(pic, "hp:imgDim", "dimheight"));
         let (cl, cr, ct, cb) = (
             num(pic, "hp:imgClip", "left"),

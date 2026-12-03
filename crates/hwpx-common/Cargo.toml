@@ -1,0 +1,15 @@
+[package]
+name = "hwpx-common"
+description = "HWPX(한글) 문서를 다루는 공통 도구: zip 입출력, OWPML 문자열 편집, 문구 바꾸기, rhwp·한글 렌더 확인"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+anyhow.workspace = true
+regex.workspace = true
+rhwp.workspace = true
+serde.workspace = true
+zip.workspace = true

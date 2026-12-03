@@ -1,7 +1,8 @@
 //! 정리본 만들기: 문항 블록화(R1·R3), 빈 문단·수동 나눔 제거(R4), 그림 정규화(R5·R6).
 
 use crate::model::{Exam, mm, to_mm};
-use crate::{pic, pkg::Hwpx, xml};
+use crate::pic;
+use hwpx_common::{pkg::Hwpx, xml};
 use anyhow::Result;
 use regex::Regex;
 use serde::Serialize;

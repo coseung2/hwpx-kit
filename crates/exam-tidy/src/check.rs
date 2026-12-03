@@ -1,7 +1,8 @@
 //! 조판 규칙 위반 찾기 (구성 검사). 최종 판정은 렌더(hancom/render)로 한다.
 
 use crate::model::{Exam, to_mm};
-use crate::{pic, pkg::Hwpx, xml};
+use crate::pic;
+use hwpx_common::{pkg::Hwpx, xml};
 use serde::Serialize;
 
 #[derive(Debug, Clone, Serialize)]
@@ -125,7 +126,7 @@ pub fn check(pkg: &Hwpx, sec: &str) -> (Exam, Vec<Finding>) {
         out.push(f("L12", "warn", None, "쪽 아래 상자가 쪽번호 상자와 붙어 있거나 겹칩니다.".into()));
     }
     {
-        let mut probe = Hwpx { entries: pkg.entries.iter().map(|e| crate::pkg::Entry { name: e.name.clone(), data: e.data.clone(), stored: e.stored }).collect() };
+        let mut probe = Hwpx { entries: pkg.entries.iter().map(|e| hwpx_common::pkg::Entry { name: e.name.clone(), data: e.data.clone(), stored: e.stored }).collect() };
         if crate::page::lower_page_number(&mut probe, sec).unwrap_or(0) > 0 {
             out.push(f("L12", "warn", None, "쪽번호 상자가 본문 영역까지 올라와 단 아래쪽 글과 겹칠 수 있습니다.".into()));
         }

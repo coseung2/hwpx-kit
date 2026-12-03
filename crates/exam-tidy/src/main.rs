@@ -5,10 +5,8 @@ mod fix;
 mod model;
 mod page;
 mod pic;
-mod pkg;
-mod render;
-mod replace;
-mod xml;
+
+use hwpx_common::{pkg, render, replace};
 
 use anyhow::{Result, bail};
 use clap::{Parser, Subcommand};
