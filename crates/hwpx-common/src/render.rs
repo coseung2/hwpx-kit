@@ -111,12 +111,14 @@ pub fn ensure_security_module() -> Result<Option<std::path::PathBuf>> {
         .map(|d| Path::new(&d).join("hwpx-kit"))
         .context("LOCALAPPDATA 환경 변수가 없습니다")?;
     let registered = reg_sz(MODULES_KEY, Some(MODULE_NAME)).map(std::path::PathBuf::from);
-    if let Some(r) = &registered {
-        if r.is_file() && !r.starts_with(&home) {
-            return Ok(None);
-        }
+    if let Some(r) = &registered
+        && r.is_file()
+        && !r.starts_with(&home)
+    {
+        return Ok(None);
     }
-    let (name, bytes) = if hwp_is_64bit() { ("hancom-security-x64.dll", DLL_X64) } else { ("hancom-security-x86.dll", DLL_X86) };
+    let (name, bytes) =
+        if hwp_is_64bit() { ("hancom-security-x64.dll", DLL_X64) } else { ("hancom-security-x86.dll", DLL_X86) };
     let dll = home.join(name);
     let mut changed = false;
     if std::fs::read(&dll).ok().as_deref() != Some(bytes) {

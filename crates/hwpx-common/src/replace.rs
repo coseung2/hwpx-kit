@@ -16,8 +16,10 @@ pub struct ReplaceResult {
 
 pub fn replace(pkg: &mut Hwpx, pairs: &[(String, String)]) -> Result<Vec<ReplaceResult>> {
     let t_re = Regex::new(r"(?s)(<hp:t(?:\s[^>]*)?>)(.*?)(</hp:t>)").unwrap();
-    let mut results: Vec<ReplaceResult> =
-        pairs.iter().map(|(a, b)| ReplaceResult { from: a.clone(), to: b.clone(), replaced: 0, missed: vec![] }).collect();
+    let mut results: Vec<ReplaceResult> = pairs
+        .iter()
+        .map(|(a, b)| ReplaceResult { from: a.clone(), to: b.clone(), replaced: 0, missed: vec![] })
+        .collect();
     for name in pkg.section_names() {
         let mut sec = pkg.text(&name)?;
         for (k, (from, to)) in pairs.iter().enumerate() {
