@@ -1,4 +1,4 @@
-# 한글 자동화 보안 승인 모듈(crates/hancom-security)을 x86·x64로 빌드해 assets/hancom-security/에 넣는다.
+﻿# 한글 자동화 보안 승인 모듈(crates/hancom-security)을 x86·x64로 빌드해 assets/hancom-security/에 넣는다.
 # hwpx-common이 이 DLL들을 실행 파일에 넣으므로, 모듈 소스를 바꿨으면 이 스크립트를 돌리고 결과 DLL을 함께 커밋한다.
 # 필요: rustup target add i686-pc-windows-msvc
 $ErrorActionPreference = 'Stop'
