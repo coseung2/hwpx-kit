@@ -1,5 +1,6 @@
 //! exam-tidy: 시험지 HWPX 조판 점검·정리 도구 (exam-paper-layout-rules v1 기준).
 
+mod answer;
 mod check;
 mod eq;
 mod fix;
@@ -122,6 +123,23 @@ enum Cmd {
         #[arg(long)]
         hancom: bool,
         /// 만든 뒤 한글로 PDF 저장
+        #[arg(long)]
+        pdf: Option<PathBuf>,
+    },
+    /// 정답지 만들기: 시험지를 틀로 1단 맨 위 정답 상자 + 2단 문항별 풀이(정답·오답 풀이)
+    AnswerKey {
+        /// 시험지 HWPX (문항 블록화된 것, 틀로 씀)
+        exam: PathBuf,
+        /// 정답·풀이 JSON ({"items":[{"answer":2,"why":"…","wrong":["① …"]}]})
+        #[arg(long)]
+        key: PathBuf,
+        /// 결과 파일 (기본: 원본이름_정답.hwpx)
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+        /// 한글로 열어 쪽수 확인
+        #[arg(long)]
+        hancom: bool,
+        /// 한글로 미리보기 PDF 저장
         #[arg(long)]
         pdf: Option<PathBuf>,
     },
@@ -418,6 +436,30 @@ fn run() -> Result<i32> {
                 println!("한글 쪽수 {n}, PDF: {}", p.display());
             }
             Ok(if unknown.is_empty() { 0 } else { 2 })
+        }
+        Cmd::AnswerKey { exam, key, output, hancom, pdf } => {
+            let out = output.unwrap_or_else(|| default_out(&exam, "정답"));
+            if same_file(&exam, &out) || exam == out {
+                bail!("시험지를 덮어쓸 수 없습니다.");
+            }
+            let text = std::fs::read_to_string(&key)?;
+            let parsed: answer::AnswerKey = serde_json::from_str(text.trim_start_matches('\u{feff}'))
+                .map_err(|e| anyhow::anyhow!("정답 JSON을 읽지 못함({}): {e}", key.display()))?;
+            let mut pkg = pkg::Hwpx::open(&exam)?;
+            let rep = answer::build(&mut pkg, &parsed)?;
+            pkg.save(&out)?;
+            println!("저장: {} (문항 {}개, 쓰지 않는 그림 {}개 뺌)", out.display(), rep.questions, rep.images_removed);
+            if !rep.title_found {
+                println!("제목 표를 찾지 못해 제목은 그대로 두었습니다.");
+            }
+            if hancom || pdf.is_some() {
+                let n = render::hancom_pages(&out, pdf.as_deref(), HANCOM_TIMEOUT)?;
+                println!("한글 쪽수: {n}");
+                if let Some(p) = pdf {
+                    println!("PDF: {}", p.display());
+                }
+            }
+            Ok(0)
         }
         Cmd::Dump { file } => {
             let pkg = pkg::Hwpx::open(&file)?;
