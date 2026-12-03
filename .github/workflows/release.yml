@@ -1,0 +1,74 @@
+# 배포: main에 머지한 뒤 `v<버전>` 태그를 올리면 실행된다.
+#   1) 태그 버전과 Cargo.toml·package.json 버전이 같은지 확인
+#   2) 릴리스 빌드 → GitHub Release에 exam-tidy.exe(zip) 첨부
+#   3) NPM_TOKEN 시크릿이 있으면 npm에 exam-tidy 배포
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+  id-token: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: 태그가 main에 있는지 확인
+        shell: pwsh
+        run: |
+          git fetch origin main
+          git merge-base --is-ancestor $env:GITHUB_SHA origin/main
+          if ($LASTEXITCODE -ne 0) { throw '릴리스 태그는 main에 머지된 커밋에만 붙입니다.' }
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: 테스트
+        run: cargo test --workspace
+
+      - name: npm 패키지 준비 (빌드·버전 확인)
+        shell: pwsh
+        run: |
+          ./scripts/pack-npm.ps1 exam-tidy
+          $tag = '${{ github.ref_name }}'.TrimStart('v')
+          $pkg = (Get-Content npm/exam-tidy/package.json -Raw | ConvertFrom-Json).version
+          if ($tag -ne $pkg) { throw "태그 v$tag 와 package.json $pkg 버전이 다릅니다." }
+
+      - name: 릴리스 파일 묶기
+        shell: pwsh
+        run: |
+          Compress-Archive -Path target/release/exam-tidy.exe, LICENSE, crates/exam-tidy/README.md `
+            -DestinationPath "exam-tidy-${{ github.ref_name }}-win-x64.zip"
+
+      - name: GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          gh release create '${{ github.ref_name }}' "exam-tidy-${{ github.ref_name }}-win-x64.zip" `
+            --title '${{ github.ref_name }}' --generate-notes
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          registry-url: https://registry.npmjs.org
+
+      - name: npm 배포
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        shell: pwsh
+        working-directory: npm/exam-tidy
+        run: |
+          if (-not $env:NODE_AUTH_TOKEN) { Write-Output 'NPM_TOKEN 시크릿이 없어 npm 배포를 건너뜁니다.'; exit 0 }
+          npm publish --access public --provenance

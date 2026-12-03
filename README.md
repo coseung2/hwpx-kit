@@ -28,6 +28,21 @@ scripts/         빌드·배포 스크립트
 새 도구는 `crates/<도구>`에 만들고 `hwpx-common`을 가져다 씁니다. npm으로 배포할 도구는 `npm/<도구>/`에
 `package.json`과 실행 스크립트를 둡니다.
 
+## 개발 흐름
+
+- `main`: 배포된 상태. `develop`에서 PR로만 들어오고, `v<버전>` 태그를 붙이면 배포됩니다.
+- `develop`: 다음 배포를 모으는 브랜치. 기능은 `feat/…`, 수정은 `fix/…` 브랜치에서 PR로 들어옵니다.
+- 두 브랜치 모두 보호돼 있어 직접 푸시할 수 없고, CI(`check`)가 통과하고 리뷰 대화가 모두 해결돼야 머지됩니다.
+- PR마다 [CodeRabbit](.coderabbit.yaml)이 한국어로 리뷰합니다.
+
+| 워크플로 | 언제 | 하는 일 |
+|---|---|---|
+| [CI](.github/workflows/ci.yml) | `develop`·`main`으로 가는 PR, 두 브랜치 푸시 | 포맷·clippy·테스트·릴리스 빌드, 실행 파일을 아티팩트로 보관 |
+| [Release](.github/workflows/release.yml) | `v*` 태그 푸시(main의 커밋) | 버전 확인, GitHub Release에 zip 첨부, `NPM_TOKEN`이 있으면 npm 배포 |
+
+배포 순서: `Cargo.toml`·`npm/<도구>/package.json` 버전 올리기 → `develop`→`main` PR 머지 →
+`git tag v<버전> origin/main` → `git push origin v<버전>`.
+
 ## 원칙
 
 - 원본 문서는 덮어쓰지 않습니다. 결과는 늘 새 파일로 냅니다.
