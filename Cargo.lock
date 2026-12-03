@@ -880,6 +880,7 @@ dependencies = [
  "regex",
  "rhwp",
  "serde",
+ "windows-sys 0.61.2",
  "zip",
 ]
 

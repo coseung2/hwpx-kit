@@ -22,13 +22,14 @@ pub fn rhwp_pages(bytes: &[u8], svg_dir: Option<&Path>) -> Result<u32> {
 }
 
 const PS: &str = r#"
-param([string]$In, [string]$Pdf, [string]$PngDir)
+param([string]$In, [string]$Pdf, [string]$PngDir, [switch]$Texts)
 $ErrorActionPreference = 'Stop'
 $hwp = New-Object -ComObject HWPFrame.HwpObject
 try {
   $secOk = $false
   try { $secOk = [bool]$hwp.RegisterModule('FilePathCheckDLL', 'FilePathCheckerModule') } catch {}
-  if (-not $secOk) { [Console]::Error.WriteLine('WARN: 보안 모듈 등록 실패 - 한글 보안 알림이 뜰 수 있습니다') }
+  # 콘솔 코드 페이지와 상관없게 ASCII 표지만 내보내고, 한국어 문구는 Rust가 붙인다
+  if (-not $secOk) { [Console]::Error.WriteLine('WARN: SECMOD_REGISTER_FAILED') }
   try { $hwp.XHwpWindows.Item(0).Visible = $false } catch {}
   if (-not $hwp.Open($In, 'HWPX', 'forceopen:true;suspendpassword:true')) { throw "open failed" }
   $pages = $hwp.PageCount
@@ -38,6 +39,14 @@ try {
     for ($i = 0; $i -lt $pages; $i++) {
       $f = Join-Path $PngDir ('page{0:D2}.png' -f ($i + 1))
       [void]$hwp.CreatePageImage($f, $i, 110, 24, 'png')
+    }
+  }
+  if ($Texts) {
+    # 쪽마다 글자(머리말·꼬리말 제외)를 16진수 UTF-8로 내보낸다
+    for ($i = 0; $i -lt $pages; $i++) {
+      $t = [string]$hwp.GetPageText($i, 0)
+      $hex = [BitConverter]::ToString([Text.Encoding]::UTF8.GetBytes($t)).Replace('-', '')
+      Write-Output "TEXT=$i=$hex"
     }
   }
   Write-Output "PAGES=$pages"
@@ -67,26 +76,65 @@ const MODULE_NAME: &str = "FilePathCheckerModule";
 const DLL_X86: &[u8] = include_bytes!("../../../assets/hancom-security/hancom-security-x86.dll");
 const DLL_X64: &[u8] = include_bytes!("../../../assets/hancom-security/hancom-security-x64.dll");
 
-/// `reg query`로 REG_SZ 값 하나를 읽는다. `value`가 None이면 기본값.
-fn reg_sz(key: &str, value: Option<&str>) -> Option<String> {
-    let mut cmd = Command::new("reg");
-    cmd.args(["query", key]);
-    match value {
-        Some(v) => cmd.args(["/v", v]),
-        None => cmd.arg("/ve"),
+/// 레지스트리 REG_SZ 값 하나를 읽는다. `value`가 None이면 기본값.
+///
+/// 값이나 키가 없으면 `Ok(None)`, 있는데 읽지 못하면 오류. Windows API로 직접 읽어
+/// 콘솔 코드 페이지(한국어 Windows는 CP949)와 상관없이 한글 경로를 그대로 받는다.
+#[cfg(windows)]
+fn reg_sz(key: &str, value: Option<&str>) -> Result<Option<String>> {
+    use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
+    use windows_sys::Win32::System::Registry::{
+        HKEY_CLASSES_ROOT, HKEY_CURRENT_USER, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ, RegGetValueW,
     };
-    let out = cmd.output().ok()?;
-    if !out.status.success() {
-        return None;
+    let wide = |s: &str| s.encode_utf16().chain(std::iter::once(0)).collect::<Vec<u16>>();
+    let (root, sub) = key.split_once('\\').unwrap_or((key, ""));
+    let hkey = match root {
+        "HKCU" => HKEY_CURRENT_USER,
+        "HKCR" => HKEY_CLASSES_ROOT,
+        _ => bail!("지원하지 않는 레지스트리 루트: {root}"),
+    };
+    let sub = wide(sub);
+    let name = value.map(wide);
+    let name_ptr = name.as_ref().map_or(std::ptr::null(), |n| n.as_ptr());
+    let flags = RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ;
+    let mut size = 0u32;
+    // SAFETY: 모든 문자열은 NUL로 끝나고, 첫 호출은 크기만 묻는다(버퍼 null).
+    let rc = unsafe {
+        RegGetValueW(hkey, sub.as_ptr(), name_ptr, flags, std::ptr::null_mut(), std::ptr::null_mut(), &mut size)
+    };
+    if rc == ERROR_FILE_NOT_FOUND {
+        return Ok(None);
     }
-    let text = String::from_utf8_lossy(&out.stdout).into_owned();
-    text.lines().find_map(|l| l.split_once("REG_SZ").map(|(_, v)| v.trim().to_string()))
+    if rc != ERROR_SUCCESS {
+        bail!("레지스트리 {key} 읽기 실패(오류 {rc})");
+    }
+    let mut buf = vec![0u16; (size as usize).div_ceil(2) + 1];
+    let mut bytes = (buf.len() * 2) as u32;
+    // SAFETY: buf는 bytes 바이트만큼 쓸 수 있다.
+    let rc = unsafe {
+        RegGetValueW(hkey, sub.as_ptr(), name_ptr, flags, std::ptr::null_mut(), buf.as_mut_ptr().cast(), &mut bytes)
+    };
+    if rc == ERROR_FILE_NOT_FOUND {
+        return Ok(None);
+    }
+    if rc != ERROR_SUCCESS {
+        bail!("레지스트리 {key} 읽기 실패(오류 {rc})");
+    }
+    let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    Ok(Some(String::from_utf16_lossy(&buf[..len])))
+}
+
+#[cfg(not(windows))]
+fn reg_sz(_key: &str, _value: Option<&str>) -> Result<Option<String>> {
+    Ok(None)
 }
 
 /// 자동화로 실행되는 Hwp.exe가 64비트인지. 알 수 없으면 32비트로 본다(한글 2022·2024 기본).
 fn hwp_is_64bit() -> bool {
     let exe = reg_sz(r"HKCR\HWPFrame.HwpObject\CLSID", None)
-        .and_then(|clsid| reg_sz(&format!(r"HKCR\CLSID\{clsid}\LocalServer32"), None))
+        .ok()
+        .flatten()
+        .and_then(|clsid| reg_sz(&format!(r"HKCR\CLSID\{clsid}\LocalServer32"), None).ok().flatten())
         .map(|cmd| {
             let cmd = cmd.trim();
             if let Some(rest) = cmd.strip_prefix('"') {
@@ -103,14 +151,20 @@ fn hwp_is_64bit() -> bool {
     head.get(pe + 4..pe + 6).map(|m| u16::from_le_bytes([m[0], m[1]]) == 0x8664).unwrap_or(false)
 }
 
+/// 이 환경 변수가 있으면 보안 모듈을 등록하지 않는다(값은 상관없음).
+pub const NO_SECURITY_MODULE_ENV: &str = "HWPX_KIT_NO_SECURITY_MODULE";
+
 /// 한글 자동화 보안 모듈이 등록돼 있게 한다. 반환: 이번에 새로 풀었거나 등록했으면 그 경로.
 ///
 /// 다른 프로그램이 등록한 모듈(우리 폴더 밖, 파일 있음)이 이미 있으면 그대로 둔다.
+/// 등록된 값을 읽지 못하면 덮어쓰지 않고 오류로 돌려준다.
 pub fn ensure_security_module() -> Result<Option<std::path::PathBuf>> {
     let home = std::env::var_os("LOCALAPPDATA")
         .map(|d| Path::new(&d).join("hwpx-kit"))
         .context("LOCALAPPDATA 환경 변수가 없습니다")?;
-    let registered = reg_sz(MODULES_KEY, Some(MODULE_NAME)).map(std::path::PathBuf::from);
+    let registered = reg_sz(MODULES_KEY, Some(MODULE_NAME))
+        .context("등록된 보안 모듈을 확인하지 못해 등록을 건너뜁니다")?
+        .map(std::path::PathBuf::from);
     if let Some(r) = &registered
         && r.is_file()
         && !r.starts_with(&home)
@@ -123,7 +177,7 @@ pub fn ensure_security_module() -> Result<Option<std::path::PathBuf>> {
     let mut changed = false;
     if std::fs::read(&dll).ok().as_deref() != Some(bytes) {
         std::fs::create_dir_all(&home)?;
-        std::fs::write(&dll, bytes).with_context(|| format!("{} 쓰기 실패", dll.display()))?;
+        install_atomically(&dll, bytes)?;
         changed = true;
     }
     if registered.as_deref() != Some(dll.as_path()) {
@@ -140,6 +194,23 @@ pub fn ensure_security_module() -> Result<Option<std::path::PathBuf>> {
     Ok(changed.then_some(dll))
 }
 
+/// 임시 파일에 다 쓴 뒤 이름을 바꿔 넣는다. 여러 실행이 겹쳐도 한글이 반쯤 쓴 DLL을 읽지 않는다.
+/// 바꿔 넣지 못했어도(한글이 쓰고 있는 등) 이미 같은 내용이면 성공으로 본다.
+fn install_atomically(dll: &Path, bytes: &[u8]) -> Result<()> {
+    // 프로세스 ID와 호출 번호로 이름을 지어, 같은 프로세스에서 겹쳐 불러도 임시 파일이 겹치지 않게 한다
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = dll.with_extension(format!("{}-{seq}.tmp", std::process::id()));
+    std::fs::write(&tmp, bytes).with_context(|| format!("{} 쓰기 실패", tmp.display()))?;
+    let renamed = std::fs::rename(&tmp, dll);
+    let _ = std::fs::remove_file(&tmp);
+    match renamed {
+        Ok(()) => Ok(()),
+        Err(_) if std::fs::read(dll).ok().as_deref() == Some(bytes) => Ok(()),
+        Err(e) => Err(e).with_context(|| format!("{} 쓰기 실패", dll.display())),
+    }
+}
+
 /// 한글로 열어 쪽수를 세고, 원하면 PDF로 저장한다.
 pub fn hancom_pages(input: &Path, pdf: Option<&Path>, timeout: Duration) -> Result<u32> {
     hancom_run(input, pdf, None, timeout)
@@ -147,13 +218,31 @@ pub fn hancom_pages(input: &Path, pdf: Option<&Path>, timeout: Duration) -> Resu
 
 /// 한글로 열어 쪽수를 세고, 원하면 PDF와 쪽별 PNG를 저장한다.
 pub fn hancom_run(input: &Path, pdf: Option<&Path>, png_dir: Option<&Path>, timeout: Duration) -> Result<u32> {
+    Ok(run_hancom(input, pdf, png_dir, false, timeout)?.0)
+}
+
+/// 한글로 열어 쪽마다 본문 글자(머리말·꼬리말 제외)를 읽는다. 원하면 PDF도 저장한다.
+pub fn hancom_page_texts(input: &Path, pdf: Option<&Path>, timeout: Duration) -> Result<Vec<String>> {
+    Ok(run_hancom(input, pdf, None, true, timeout)?.1)
+}
+
+fn run_hancom(
+    input: &Path,
+    pdf: Option<&Path>,
+    png_dir: Option<&Path>,
+    texts: bool,
+    timeout: Duration,
+) -> Result<(u32, Vec<String>)> {
     if !hancom_available() {
         bail!("이 PC에 한글(HWPFrame.HwpObject) 자동화가 없습니다.");
     }
-    match ensure_security_module() {
-        Ok(Some(p)) => eprintln!("한글 보안 모듈을 등록했습니다: {}", p.display()),
-        Ok(None) => {}
-        Err(e) => eprintln!("경고: {e:#} (한글 보안 알림이 뜰 수 있습니다)"),
+    // HWPX_KIT_NO_SECURITY_MODULE가 있으면 등록하지 않는다(한글 보안 알림이 뜰 수 있음)
+    if std::env::var_os(NO_SECURITY_MODULE_ENV).is_none() {
+        match ensure_security_module() {
+            Ok(Some(p)) => eprintln!("한글 보안 모듈을 등록했습니다: {}", p.display()),
+            Ok(None) => {}
+            Err(e) => eprintln!("경고: {e:#} (한글 보안 알림이 뜰 수 있습니다)"),
+        }
     }
     let script = std::env::temp_dir().join("exam-tidy-hancom.ps1");
     // PowerShell 5는 BOM 있는 UTF-8이어야 한글 경로를 읽는다
@@ -172,28 +261,62 @@ pub fn hancom_run(input: &Path, pdf: Option<&Path>, png_dir: Option<&Path>, time
         let full = if d.is_absolute() { d.to_path_buf() } else { std::env::current_dir()?.join(d) };
         cmd.arg("-PngDir").arg(full);
     }
+    if texts {
+        cmd.arg("-Texts");
+    }
     let mut child = cmd.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn()?;
+    // 출력이 파이프 버퍼보다 커도 막히지 않게 따로 읽는다
+    let read_all = |mut r: Box<dyn std::io::Read + Send>| {
+        std::thread::spawn(move || {
+            let mut b = Vec::new();
+            let _ = r.read_to_end(&mut b);
+            String::from_utf8_lossy(&b).into_owned()
+        })
+    };
+    let out_t = read_all(Box::new(child.stdout.take().context("stdout")?));
+    let err_t = read_all(Box::new(child.stderr.take().context("stderr")?));
     let start = Instant::now();
-    loop {
-        if let Some(_status) = child.try_wait()? {
-            break;
+    let timed_out = loop {
+        if child.try_wait()?.is_some() {
+            break false;
         }
         if start.elapsed() > timeout {
             let _ = child.kill();
-            bail!("한글 자동화가 {}초 안에 끝나지 않았습니다(보안 확인 창이 떠 있을 수 있음).", timeout.as_secs());
+            let _ = child.wait();
+            break true;
         }
         std::thread::sleep(Duration::from_millis(300));
+    };
+    let stdout = out_t.join().unwrap_or_default();
+    let stderr = err_t.join().unwrap_or_default();
+    for w in stderr.lines().filter_map(|l| l.trim().strip_prefix("WARN: ")) {
+        match w {
+            "SECMOD_REGISTER_FAILED" => eprintln!("경고: 보안 모듈 등록 실패 - 한글 보안 알림이 뜰 수 있습니다"),
+            other => eprintln!("경고: {other}"),
+        }
     }
-    let out = child.wait_with_output()?;
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    for w in String::from_utf8_lossy(&out.stderr).lines().filter_map(|l| l.trim().strip_prefix("WARN: ")) {
-        eprintln!("경고: {w}");
+    if timed_out {
+        bail!("한글 자동화가 {}초 안에 끝나지 않았습니다(보안 확인 창이 떠 있을 수 있음).", timeout.as_secs());
     }
     let pages = stdout
         .lines()
         .find_map(|l| l.trim().strip_prefix("PAGES=").and_then(|v| v.parse().ok()))
-        .with_context(|| format!("한글 자동화 실패: {}", String::from_utf8_lossy(&out.stderr).trim()))?;
-    Ok(pages)
+        .with_context(|| format!("한글 자동화 실패: {}", stderr.trim()))?;
+    let mut page_texts = vec![String::new(); pages as usize];
+    for l in stdout.lines() {
+        if let Some(rest) = l.trim().strip_prefix("TEXT=")
+            && let Some((i, hex)) = rest.split_once('=')
+            && let Ok(i) = i.parse::<usize>()
+            && i < page_texts.len()
+        {
+            page_texts[i] = String::from_utf8_lossy(&from_hex(hex)).into_owned();
+        }
+    }
+    Ok((pages, page_texts))
+}
+
+fn from_hex(s: &str) -> Vec<u8> {
+    (0..s.len() / 2).filter_map(|i| u8::from_str_radix(&s[i * 2..i * 2 + 2], 16).ok()).collect()
 }
 
 const PS_MEASURE: &str = r#"
