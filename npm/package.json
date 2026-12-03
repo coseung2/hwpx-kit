@@ -1,0 +1,31 @@
+{
+  "name": "exam-tidy",
+  "version": "0.1.0",
+  "description": "시험지 HWPX 조판 점검·정리 도구 (문항 블록화, 여백 정규화, 그림 비율, 쪽번호 겹침)",
+  "keywords": ["hwpx", "hwp", "한글", "시험지", "exam", "layout", "rhwp"],
+  "license": "MIT",
+  "author": "coseung2",
+  "homepage": "https://github.com/coseung2/exam-tidy#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/coseung2/exam-tidy.git"
+  },
+  "bugs": {
+    "url": "https://github.com/coseung2/exam-tidy/issues"
+  },
+  "bin": {
+    "exam-tidy": "bin/exam-tidy.js"
+  },
+  "files": [
+    "bin/",
+    "vendor/",
+    "licenses/",
+    "LICENSE",
+    "README.md"
+  ],
+  "os": ["win32"],
+  "cpu": ["x64"],
+  "engines": {
+    "node": ">=18"
+  }
+}

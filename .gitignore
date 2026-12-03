@@ -1,0 +1,10 @@
+/target
+# npm 패키지에 넣는 빌드 결과물은 저장소에 올리지 않는다
+/npm/vendor/
+/npm/LICENSE
+/npm/licenses/
+*.tgz
+# 시험지 원본·결과물(저작권 자료)은 올리지 않는다
+*.hwpx
+*.hwp
+*.pdf
