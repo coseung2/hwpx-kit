@@ -15,7 +15,10 @@
 ```
 crates/
   hwpx-common/   공통 라이브러리: HWPX(zip) 입출력, OWPML 문자열 편집, 문구 바꾸기, rhwp·한글 렌더 확인
+  hancom-security/ 한글 자동화 보안 승인 모듈(DLL) 소스
   exam-tidy/     시험지 정리 도구
+assets/
+  hancom-security/ 위 모듈을 x86·x64로 빌드한 DLL(실행 파일에 들어감, scripts/build-hancom-security.ps1이 만듦)
 npm/
   exam-tidy/     npm 배포용 패키지(실행 파일은 scripts/pack-npm.ps1이 채움)
 licenses/        실행 파일에 들어가는 rhwp·폰트·Rust 크레이트 라이선스 고지
@@ -41,6 +44,21 @@ scripts/         빌드·배포 스크립트
 ```powershell
 cargo build --release
 ```
+
+## 한글 보안 알림
+
+한글은 자동화로 파일을 열 때 보안 승인 모듈이 등록돼 있지 않으면 매번 보안 알림 창을 띄웁니다.
+hwpx-kit 도구는 한글을 처음 쓸 때 이 모듈을 알아서 설치하므로 따로 할 일이 없습니다.
+
+- 모듈은 이 저장소의 [crates/hancom-security](crates/hancom-security/src/lib.rs)로 만든 작은 DLL입니다.
+  한컴 예제 모듈과 같이 한글이 묻는 모든 경로에 허용을 돌려줍니다.
+- 실행 파일 안에 x86·x64 두 가지가 들어 있고, 자동화로 실행되는 한글(`Hwp.exe`)에 맞는 것을
+  `%LOCALAPPDATA%\hwpx-kit\`에 풀어 `HKCU\Software\HNC\HwpAutomation\Modules`의 `FilePathCheckerModule` 값으로
+  등록합니다. 현재 사용자 범위라 관리자 권한이 필요 없습니다.
+- 다른 프로그램이 등록한 모듈이 이미 있으면 그대로 둡니다.
+- 모듈 소스를 바꿨으면 `scripts/build-hancom-security.ps1`로 DLL을 다시 만들어 함께 커밋합니다
+  (`rustup target add i686-pc-windows-msvc` 필요).
+- 되돌리기: `reg delete HKCU\Software\HNC\HwpAutomation\Modules /v FilePathCheckerModule /f`
 
 ## 라이선스
 
