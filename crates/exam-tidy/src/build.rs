@@ -1,7 +1,12 @@
 //! 외부 양식 없이 문항 명세를 인쇄용 HWPX로 만든다.
 
 use crate::{check, fix, model::Layout};
+use hwpx_common::pkg::Entry;
+
+#[path = "build_image.rs"]
+mod build_image;
 use anyhow::{Context, Result, bail, ensure};
+use build_image::Picture;
 use hwpx_common::{mm, pkg::Hwpx, render, xml};
 use rhwp::model::style::{Alignment, UnderlineType};
 use serde::{Deserialize, Serialize};
@@ -32,6 +37,9 @@ struct Question {
     stem: String,
     passage: Option<String>,
     source: Option<String>,
+    image: Option<PathBuf>,
+    #[serde(default)]
+    choices_layout: ChoicesLayout,
     #[serde(default)]
     bogi: Vec<String>,
     choices: Vec<String>,
@@ -39,11 +47,43 @@ struct Question {
     explanation: Option<String>,
 }
 
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum ChoicesLayout {
+    Auto,
+    Inline,
+    #[default]
+    List,
+}
+
+#[derive(Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct LayoutSpec {
+    pic_width_mm: Option<f64>,
+    gap_top_mm: f64,
+    gap_bottom_mm: f64,
+}
+
+impl Default for LayoutSpec {
+    fn default() -> Self {
+        Self { pic_width_mm: None, gap_top_mm: 1.5, gap_bottom_mm: 3.0 }
+    }
+}
+
+impl LayoutSpec {
+    fn pic_width(&self) -> i64 {
+        // The A4 template has 20 mm margins on both sides.
+        mm(self.pic_width_mm.unwrap_or(104.0).min(170.0))
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Spec {
     #[serde(default)]
     header: Header,
+    #[serde(default)]
+    layout: LayoutSpec,
     questions: Vec<Question>,
 }
 
@@ -58,6 +98,15 @@ fn parse(text: &str) -> Result<Spec, Vec<SpecError>> {
         .map_err(|e| vec![SpecError { path: "$".into(), message: e.to_string() }])?;
     let mut errors = Vec::new();
     let mut error = |path: String, message: &str| errors.push(SpecError { path, message: message.into() });
+    for (path, value, min, max) in [
+        ("pic_width_mm", spec.layout.pic_width_mm, 1.0, 170.0),
+        ("gap_top_mm", Some(spec.layout.gap_top_mm), 0.0, 30.0),
+        ("gap_bottom_mm", Some(spec.layout.gap_bottom_mm), 0.0, 30.0),
+    ] {
+        if value.is_some_and(|v| !(min..=max).contains(&v)) {
+            error(format!("layout.{path}"), "그림 폭은 1~170 mm, 여백은 0~30 mm로 지정하세요.");
+        }
+    }
     let mut text_fields = Vec::new();
     for (key, value) in [
         ("title", &spec.header.title),
@@ -169,7 +218,7 @@ fn paragraph(text: &str, para: usize, char_pr: usize, emphasis: usize) -> String
     p
 }
 
-fn generate(spec: &Spec) -> Result<(Hwpx, Vec<check::Finding>)> {
+fn generate(spec: &Spec, mut pictures: Vec<Option<Picture>>) -> Result<(Hwpx, Vec<check::Finding>)> {
     let (mut pkg, s) = template()?;
     let mut header = pkg.text(HEADER)?;
     let border = fix::borderless_fill(&mut header);
@@ -197,6 +246,7 @@ fn generate(spec: &Spec) -> Result<(Hwpx, Vec<check::Finding>)> {
         s.emphasis,
     ));
     let mut findings = Vec::new();
+    let mut manifest = String::new();
     let base_ref = s.base.to_string();
     // 본문 11pt의 전각 폭과 기본 줄 간격으로 문항 높이를 가늠한다.
     let chars_per_line = (layout.col_w / 1100 - 2).max(1) as usize;
@@ -206,38 +256,58 @@ fn generate(spec: &Spec) -> Result<(Hwpx, Vec<check::Finding>)> {
         let stem = format!("{number}. {}", q.stem.trim());
         let mut inner = paragraph(&stem, 0, s.bold, s.emphasis);
         let mut lines = line_count(&stem);
-        let mut add_line = |text: &str| {
+        let add_line = |inner: &mut String, lines: &mut usize, text: &str| {
             let text = text.trim();
-            lines += line_count(text);
+            *lines += line_count(text);
             inner.push_str(&paragraph(text, 0, s.base, s.emphasis));
         };
         if let Some(passage) = &q.passage {
             for line in passage.lines().filter(|l| !l.trim().is_empty()) {
-                add_line(line);
+                add_line(&mut inner, &mut lines, line);
             }
         }
         if let Some(source) = &q.source {
-            add_line(&format!("〈{}〉", source.trim()));
+            add_line(&mut inner, &mut lines, &format!("〈{}〉", source.trim()));
+        }
+        let mut picture_height = 0;
+        if let Some(picture) = pictures.get_mut(i).and_then(Option::take) {
+            let width = spec.layout.pic_width().min(layout.col_w);
+            picture_height = picture.height(width);
+            let item = format!("examImage{number}");
+            let name = format!("BinData/{item}.{}", picture.ext);
+            inner.push_str(&picture.paragraph(1_910_000_001 + i as u64, &item, s.base, width));
+            write!(manifest, r#"<opf:item id="{item}" href="{name}" media-type="{}" isEmbeded="1"/>"#, picture.media)?;
+            pkg.entries.push(Entry { name, data: picture.data, stored: true });
         }
         if !q.bogi.is_empty() {
-            add_line("〈보기〉");
+            add_line(&mut inner, &mut lines, "〈보기〉");
             for line in &q.bogi {
-                add_line(line);
+                add_line(&mut inner, &mut lines, line);
             }
         }
-        for (c, text) in CHOICES.iter().zip(&q.choices) {
-            add_line(&format!("{c} {}", text.trim()));
+        let choices: Vec<_> = CHOICES.iter().zip(&q.choices).map(|(c, text)| format!("{c} {}", text.trim())).collect();
+        let inline = choices.join("    ");
+        match q.choices_layout {
+            ChoicesLayout::Inline => add_line(&mut inner, &mut lines, &inline),
+            ChoicesLayout::Auto if line_count(&inline) == 1 && q.choices.iter().all(|c| c.chars().count() <= 8) => {
+                add_line(&mut inner, &mut lines, &inline);
+            }
+            _ => {
+                for choice in choices {
+                    add_line(&mut inner, &mut lines, &choice);
+                }
+            }
         }
-        if lines as i64 * 1760 > layout.col_h - mm(5.0) {
+        if lines as i64 * 1760 + picture_height > layout.col_h - mm(5.0) {
             findings.push(check::Finding {
                 code: "L1",
                 level: "error",
                 question: Some(number as u32),
-                message: "한 쪽에 묶기에는 문항이 깁니다. 지문이나 선지를 줄여 주세요.".into(),
+                message: "한 쪽에 묶기에는 문항이 깁니다. 지문이나 선지를 줄이거나 그림 폭을 좁혀 주세요.".into(),
             });
             continue;
         }
-        let gap = (if i == 0 { 0 } else { mm(1.5) }, mm(3.0));
+        let gap = (if i == 0 { 0 } else { mm(spec.layout.gap_top_mm) }, mm(spec.layout.gap_bottom_mm));
         sec.push_str(&fix::wrap_question(
             &inner,
             layout.col_w,
@@ -250,6 +320,12 @@ fn generate(spec: &Spec) -> Result<(Hwpx, Vec<check::Finding>)> {
     }
     sec.push_str(&blank[paras.last().unwrap().1..]);
     pkg.set_text(SECTION, sec);
+    if !manifest.is_empty() {
+        let mut hpf = pkg.text("Contents/content.hpf")?;
+        let pos = hpf.find("</opf:manifest>").context("HWPX 그림 목록을 찾지 못했습니다.")?;
+        hpf.insert_str(pos, &manifest);
+        pkg.set_text("Contents/content.hpf", hpf);
+    }
     if findings.is_empty() {
         findings = check::check(&pkg, &pkg.text(SECTION)?).1;
     }
@@ -307,7 +383,47 @@ pub fn run(input: &Path, output: &Path, hancom: bool, as_json: bool) -> Result<i
     if hancom {
         ensure!(render::hancom_available(), "한글 자동화가 없습니다. --hancom 없이 다시 실행하세요.");
     }
-    let (pkg, mut findings) = generate(&spec)?;
+    let base = input.parent().unwrap_or_else(|| Path::new("."));
+    let mut asset_errors = Vec::new();
+    let pictures = spec
+        .questions
+        .iter()
+        .enumerate()
+        .map(|(i, q)| {
+            let path = q.image.as_deref()?;
+            if path.as_os_str().is_empty()
+                || path.has_root()
+                || matches!(path.components().next(), Some(std::path::Component::Prefix(_)))
+            {
+                asset_errors.push(SpecError {
+                    path: format!("questions[{i}].image"),
+                    message: "명세 파일 기준 상대 경로를 사용하세요.".into(),
+                });
+                return None;
+            }
+            match Picture::load(&base.join(path), spec.layout.pic_width()) {
+                Ok(picture) => Some(picture),
+                Err(e) => {
+                    asset_errors.push(SpecError {
+                        path: format!("questions[{i}].image"),
+                        message: format!("{}: {e:#}", path.display()),
+                    });
+                    None
+                }
+            }
+        })
+        .collect();
+    if !asset_errors.is_empty() {
+        if as_json {
+            println!("{}", serde_json::to_string_pretty(&json!({"errors": asset_errors}))?);
+        } else {
+            for e in asset_errors {
+                eprintln!("{}: {}", e.path, e.message);
+            }
+        }
+        return Ok(1);
+    }
+    let (pkg, mut findings) = generate(&spec, pictures)?;
     let questions = spec.questions.len();
     let errors = findings.iter().filter(|f| f.level == "error").count();
     if errors > 0 {
@@ -383,6 +499,30 @@ mod tests {
     }
 
     #[test]
+    fn embeds_resized_picture_and_preserves_display_ratio() -> Result<()> {
+        let spec = parse(r#"{"layout":{"pic_width_mm":101.6},"questions":[{"stem":"문제","image":"q.png","choices":["A","B"],"answer":1}]}"#).ok().unwrap();
+        let work = tempfile::tempdir()?;
+        let path = work.path().join("q.png");
+        image::RgbaImage::from_pixel(2400, 1200, image::Rgba([200, 30, 100, 110])).save(&path)?;
+        let original = fs::read(&path)?;
+        let picture = Picture::load(&path, spec.layout.pic_width())?;
+        assert!(picture.data.len() < original.len());
+        assert_eq!(picture.height(spec.layout.pic_width()), 14400);
+        let (pkg, findings) = generate(&spec, vec![Some(picture)])?;
+        assert!(findings.is_empty(), "{findings:?}");
+        let embedded = &pkg.bin_item("examImage1").unwrap().data;
+        let decoded = image::load_from_memory(embedded)?.into_rgba8();
+        assert_eq!(decoded.dimensions(), (1200, 600));
+        assert_eq!(decoded.get_pixel(600, 300).0, [200, 30, 100, 110]);
+        assert!(pkg.text("Contents/content.hpf")?.contains(r#"href="BinData/examImage1.png""#));
+        assert!(pkg.text(SECTION)?.contains(r#"binaryItemIDRef="examImage1""#));
+        assert!(Picture::load(&path, 57_600)?.data == original);
+        assert_eq!(fs::read(path)?, original);
+        assert_eq!(render::rhwp_pages(&pkg.to_bytes()?, None)?, 1);
+        Ok(())
+    }
+
+    #[test]
     fn reports_a_question_that_is_too_tall_to_keep_together() -> Result<()> {
         let text = json!({"questions": [{
             "stem": "다음 자료를 읽고 답하세요.",
@@ -390,7 +530,7 @@ mod tests {
             "choices": ["A", "B"], "answer": 2
         }]});
         let spec = parse(&text.to_string()).ok().unwrap();
-        let (_, findings) = generate(&spec)?;
+        let (_, findings) = generate(&spec, vec![])?;
         assert_eq!(findings.len(), 1);
         assert_eq!((findings[0].code, findings[0].level, findings[0].question), ("L1", "error", Some(1)));
         Ok(())
@@ -409,7 +549,7 @@ mod tests {
             })
             .collect();
         let spec = parse(&json!({"header": {"title":"역사"}, "questions": questions}).to_string()).ok().unwrap();
-        let (pkg, findings) = generate(&spec)?;
+        let (pkg, findings) = generate(&spec, vec![])?;
         assert!(findings.is_empty(), "{findings:?}");
         let sec = pkg.text(SECTION)?;
         let exam = crate::model::Exam::read(&sec);
