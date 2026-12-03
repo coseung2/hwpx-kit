@@ -36,7 +36,7 @@ pub struct FixReport {
 }
 
 /// 테두리·채우기 없는 borderFill id. 없으면 header.xml에 새로 만든다.
-fn borderless_fill(header: &mut String) -> String {
+pub(crate) fn borderless_fill(header: &mut String) -> String {
     let re = Regex::new(r#"(?s)<hh:borderFill id="(\d+)".*?</hh:borderFill>"#).unwrap();
     let mut max_id = 0u32;
     for c in re.captures_iter(header) {
@@ -172,18 +172,9 @@ pub fn fix(pkg: &mut Hwpx, opt: &FixOptions) -> Result<FixReport> {
             out.push_str(&paras.concat());
             continue;
         }
-        // 셀 높이는 '최소 높이'라 한글이 내용에 맞춰 늘린다. 어림 높이를 넣으면 넘칠 때 빈 공간이 생기므로
-        // 작은 값을 넣는다. 높이 어림은 단보다 긴 문항(R3)을 가르는 데만 쓴다.
-        let h = mm(1.0);
         let top = if k == 0 { 0 } else { mm(opt.gap_top_mm) };
-        let bottom = mm(opt.gap_bottom_mm);
-        let w = lay.col_w;
-        out.push_str(&format!(
-            r#"<hp:p id="2147483648" paraPrIDRef="0" styleIDRef="0" pageBreak="0" columnBreak="0" merged="0"><hp:run charPrIDRef="{charpr}"><hp:tbl id="{id}" zOrder="{z}" numberingType="NONE" textWrap="TOP_AND_BOTTOM" textFlow="BOTH_SIDES" lock="0" dropcapstyle="None" pageBreak="NONE" repeatHeader="0" rowCnt="1" colCnt="1" cellSpacing="0" borderFillIDRef="{bf}" noAdjust="0"><hp:sz width="{w}" widthRelTo="ABSOLUTE" height="{h}" heightRelTo="ABSOLUTE" protect="0"/><hp:pos treatAsChar="1" affectLSpacing="0" flowWithText="1" allowOverlap="0" holdAnchorAndSO="0" vertRelTo="PARA" horzRelTo="COLUMN" vertAlign="TOP" horzAlign="LEFT" vertOffset="0" horzOffset="0"/><hp:outMargin left="0" right="0" top="{top}" bottom="{bottom}"/><hp:inMargin left="0" right="0" top="0" bottom="0"/><hp:tr><hp:tc name="" header="0" hasMargin="1" protect="0" editable="0" dirty="1" borderFillIDRef="{bf}"><hp:subList id="" textDirection="HORIZONTAL" lineWrap="BREAK" vertAlign="TOP" linkListIDRef="0" linkListNextIDRef="0" textWidth="0" textHeight="0" hasTextRef="0" hasNumRef="0">{inner}</hp:subList><hp:cellAddr colAddr="0" rowAddr="0"/><hp:cellSpan colSpan="1" rowSpan="1"/><hp:cellSz width="{w}" height="{h}"/><hp:cellMargin left="0" right="0" top="0" bottom="0"/></hp:tc></hp:tr></hp:tbl><hp:t/></hp:run></hp:p>"#,
-            id = next_id,
-            z = next_z,
-            inner = paras.concat(),
-        ));
+        let gap = (top, mm(opt.gap_bottom_mm));
+        out.push_str(&wrap_question(&paras.concat(), lay.col_w, gap, &bf, &charpr, next_id, next_z));
         next_id += 1;
         next_z += 1;
         rep.wrapped += 1;
@@ -203,6 +194,22 @@ pub fn fix(pkg: &mut Hwpx, opt: &FixOptions) -> Result<FixReport> {
     rep.boxes_raised = raised;
     let _ = to_mm;
     Ok(rep)
+}
+
+pub(crate) fn wrap_question(
+    inner: &str,
+    w: i64,
+    (top, bottom): (i64, i64),
+    bf: &str,
+    charpr: &str,
+    id: u64,
+    z: u64,
+) -> String {
+    // 셀 높이는 최솟값이다. 한글이 내용 높이에 맞춰 늘린다.
+    let h = mm(1.0);
+    format!(
+        r#"<hp:p id="2147483648" paraPrIDRef="0" styleIDRef="0" pageBreak="0" columnBreak="0" merged="0"><hp:run charPrIDRef="{charpr}"><hp:tbl id="{id}" zOrder="{z}" numberingType="NONE" textWrap="TOP_AND_BOTTOM" textFlow="BOTH_SIDES" lock="0" dropcapstyle="None" pageBreak="NONE" repeatHeader="0" rowCnt="1" colCnt="1" cellSpacing="0" borderFillIDRef="{bf}" noAdjust="0"><hp:sz width="{w}" widthRelTo="ABSOLUTE" height="{h}" heightRelTo="ABSOLUTE" protect="0"/><hp:pos treatAsChar="1" affectLSpacing="0" flowWithText="1" allowOverlap="0" holdAnchorAndSO="0" vertRelTo="PARA" horzRelTo="COLUMN" vertAlign="TOP" horzAlign="LEFT" vertOffset="0" horzOffset="0"/><hp:outMargin left="0" right="0" top="{top}" bottom="{bottom}"/><hp:inMargin left="0" right="0" top="0" bottom="0"/><hp:tr><hp:tc name="" header="0" hasMargin="1" protect="0" editable="0" dirty="1" borderFillIDRef="{bf}"><hp:subList id="" textDirection="HORIZONTAL" lineWrap="BREAK" vertAlign="TOP" linkListIDRef="0" linkListNextIDRef="0" textWidth="0" textHeight="0" hasTextRef="0" hasNumRef="0">{inner}</hp:subList><hp:cellAddr colAddr="0" rowAddr="0"/><hp:cellSpan colSpan="1" rowSpan="1"/><hp:cellSz width="{w}" height="{h}"/><hp:cellMargin left="0" right="0" top="0" bottom="0"/></hp:tc></hp:tr></hp:tbl><hp:t/></hp:run></hp:p>"#,
+    )
 }
 
 /// 문단 본문 안 그림: 비율 복원, 폭 제한·통일, 글자처럼·위아래 배치.
