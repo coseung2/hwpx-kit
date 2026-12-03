@@ -1,5 +1,6 @@
 //! exam-tidy: 시험지 HWPX 생성·조판 점검·정리 도구.
 
+mod answer;
 mod build;
 mod check;
 mod eq;
@@ -138,6 +139,39 @@ enum Cmd {
         #[arg(long)]
         hancom: bool,
         /// 만든 뒤 한글로 PDF 저장
+        #[arg(long)]
+        pdf: Option<PathBuf>,
+    },
+    /// 정답지 만들기: 시험지를 틀로 1단 맨 위 정답 상자 + 2단 문항별 풀이(정답·오답 풀이)
+    AnswerKey {
+        /// 시험지 HWPX (문항 블록화된 것, 틀로 씀)
+        exam: PathBuf,
+        /// 정답·풀이 JSON ({"items":[{"answer":2,"why":"…","wrong":["① …"]}]})
+        #[arg(long)]
+        key: PathBuf,
+        /// 결과 파일 (기본: 원본이름_정답.hwpx)
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+        /// 한글로 열어 쪽수 확인
+        #[arg(long)]
+        hancom: bool,
+        /// 한글로 미리보기 PDF 저장
+        #[arg(long)]
+        pdf: Option<PathBuf>,
+    },
+    /// 용지 크기 바꾸기: 글자·여백·표·그림을 한 비율로 늘이거나 줄여 쪽 나눔은 그대로 (크기는 사용자에게 물어서 정한다)
+    Paper {
+        file: PathBuf,
+        /// 용지: a4, a3, a5, b4, b5, letter, 8절, 16절 또는 가로x세로(mm). 기본값 없음
+        #[arg(long)]
+        size: String,
+        /// 결과 파일 (기본: 원본이름_<크기>.hwpx)
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+        /// 한글로 열어 바꾸기 전후 쪽수 확인
+        #[arg(long)]
+        hancom: bool,
+        /// 한글로 미리보기 PDF 저장
         #[arg(long)]
         pdf: Option<PathBuf>,
     },
@@ -439,6 +473,62 @@ fn run() -> Result<i32> {
                 println!("한글 쪽수 {n}, PDF: {}", p.display());
             }
             Ok(if unknown.is_empty() { 0 } else { 2 })
+        }
+        Cmd::AnswerKey { exam, key, output, hancom, pdf } => {
+            let out = output.unwrap_or_else(|| default_out(&exam, "정답"));
+            if same_file(&exam, &out) || exam == out {
+                bail!("시험지를 덮어쓸 수 없습니다.");
+            }
+            let text = std::fs::read_to_string(&key)?;
+            let parsed: answer::AnswerKey = serde_json::from_str(text.trim_start_matches('\u{feff}'))
+                .map_err(|e| anyhow::anyhow!("정답 JSON을 읽지 못함({}): {e}", key.display()))?;
+            let mut pkg = pkg::Hwpx::open(&exam)?;
+            let rep = answer::build(&mut pkg, &parsed)?;
+            pkg.save(&out)?;
+            println!("저장: {} (문항 {}개, 쓰지 않는 그림 {}개 뺌)", out.display(), rep.questions, rep.images_removed);
+            if !rep.title_found {
+                println!("제목 표를 찾지 못해 제목은 그대로 두었습니다.");
+            }
+            if hancom || pdf.is_some() {
+                let n = render::hancom_pages(&out, pdf.as_deref(), HANCOM_TIMEOUT)?;
+                println!("한글 쪽수: {n}");
+                if let Some(p) = pdf {
+                    println!("PDF: {}", p.display());
+                }
+            }
+            Ok(0)
+        }
+        Cmd::Paper { file, size, output, hancom, pdf } => {
+            let (w, h) = hwpx_common::paper::parse_size(&size)?;
+            let out = output.unwrap_or_else(|| default_out(&file, &size.to_lowercase()));
+            if same_file(&file, &out) || file == out {
+                bail!("원본을 덮어쓸 수 없습니다.");
+            }
+            let mut pkg = pkg::Hwpx::open(&file)?;
+            let rep = hwpx_common::paper::resize(&mut pkg, w, h)?;
+            pkg.save(&out)?;
+            println!(
+                "저장: {} (용지 {:.0}×{:.0}mm → {:.0}×{:.0}mm, 비율 {:.3})",
+                out.display(),
+                hwpx_common::to_mm(rep.old_w),
+                hwpx_common::to_mm(rep.old_h),
+                hwpx_common::to_mm(rep.new_w),
+                hwpx_common::to_mm(rep.new_h),
+                rep.scale
+            );
+            if hancom || pdf.is_some() {
+                let before = render::hancom_pages(&file, None, HANCOM_TIMEOUT)?;
+                let after = render::hancom_pages(&out, pdf.as_deref(), HANCOM_TIMEOUT)?;
+                println!("한글 쪽수: {before} → {after}");
+                if let Some(p) = pdf {
+                    println!("PDF: {}", p.display());
+                }
+                if after != before {
+                    println!("[L4] warn  쪽수가 바뀌었습니다. 미리보기를 확인하세요.");
+                    return Ok(2);
+                }
+            }
+            Ok(0)
         }
         Cmd::Dump { file } => {
             let pkg = pkg::Hwpx::open(&file)?;
