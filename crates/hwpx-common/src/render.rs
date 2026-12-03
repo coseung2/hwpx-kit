@@ -76,26 +76,65 @@ const MODULE_NAME: &str = "FilePathCheckerModule";
 const DLL_X86: &[u8] = include_bytes!("../../../assets/hancom-security/hancom-security-x86.dll");
 const DLL_X64: &[u8] = include_bytes!("../../../assets/hancom-security/hancom-security-x64.dll");
 
-/// `reg query`로 REG_SZ 값 하나를 읽는다. `value`가 None이면 기본값.
-fn reg_sz(key: &str, value: Option<&str>) -> Option<String> {
-    let mut cmd = Command::new("reg");
-    cmd.args(["query", key]);
-    match value {
-        Some(v) => cmd.args(["/v", v]),
-        None => cmd.arg("/ve"),
+/// 레지스트리 REG_SZ 값 하나를 읽는다. `value`가 None이면 기본값.
+///
+/// 값이나 키가 없으면 `Ok(None)`, 있는데 읽지 못하면 오류. Windows API로 직접 읽어
+/// 콘솔 코드 페이지(한국어 Windows는 CP949)와 상관없이 한글 경로를 그대로 받는다.
+#[cfg(windows)]
+fn reg_sz(key: &str, value: Option<&str>) -> Result<Option<String>> {
+    use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
+    use windows_sys::Win32::System::Registry::{
+        HKEY_CLASSES_ROOT, HKEY_CURRENT_USER, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ, RegGetValueW,
     };
-    let out = cmd.output().ok()?;
-    if !out.status.success() {
-        return None;
+    let wide = |s: &str| s.encode_utf16().chain(std::iter::once(0)).collect::<Vec<u16>>();
+    let (root, sub) = key.split_once('\\').unwrap_or((key, ""));
+    let hkey = match root {
+        "HKCU" => HKEY_CURRENT_USER,
+        "HKCR" => HKEY_CLASSES_ROOT,
+        _ => bail!("지원하지 않는 레지스트리 루트: {root}"),
+    };
+    let sub = wide(sub);
+    let name = value.map(wide);
+    let name_ptr = name.as_ref().map_or(std::ptr::null(), |n| n.as_ptr());
+    let flags = RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ;
+    let mut size = 0u32;
+    // SAFETY: 모든 문자열은 NUL로 끝나고, 첫 호출은 크기만 묻는다(버퍼 null).
+    let rc = unsafe {
+        RegGetValueW(hkey, sub.as_ptr(), name_ptr, flags, std::ptr::null_mut(), std::ptr::null_mut(), &mut size)
+    };
+    if rc == ERROR_FILE_NOT_FOUND {
+        return Ok(None);
     }
-    let text = String::from_utf8_lossy(&out.stdout).into_owned();
-    text.lines().find_map(|l| l.split_once("REG_SZ").map(|(_, v)| v.trim().to_string()))
+    if rc != ERROR_SUCCESS {
+        bail!("레지스트리 {key} 읽기 실패(오류 {rc})");
+    }
+    let mut buf = vec![0u16; (size as usize).div_ceil(2) + 1];
+    let mut bytes = (buf.len() * 2) as u32;
+    // SAFETY: buf는 bytes 바이트만큼 쓸 수 있다.
+    let rc = unsafe {
+        RegGetValueW(hkey, sub.as_ptr(), name_ptr, flags, std::ptr::null_mut(), buf.as_mut_ptr().cast(), &mut bytes)
+    };
+    if rc == ERROR_FILE_NOT_FOUND {
+        return Ok(None);
+    }
+    if rc != ERROR_SUCCESS {
+        bail!("레지스트리 {key} 읽기 실패(오류 {rc})");
+    }
+    let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    Ok(Some(String::from_utf16_lossy(&buf[..len])))
+}
+
+#[cfg(not(windows))]
+fn reg_sz(_key: &str, _value: Option<&str>) -> Result<Option<String>> {
+    Ok(None)
 }
 
 /// 자동화로 실행되는 Hwp.exe가 64비트인지. 알 수 없으면 32비트로 본다(한글 2022·2024 기본).
 fn hwp_is_64bit() -> bool {
     let exe = reg_sz(r"HKCR\HWPFrame.HwpObject\CLSID", None)
-        .and_then(|clsid| reg_sz(&format!(r"HKCR\CLSID\{clsid}\LocalServer32"), None))
+        .ok()
+        .flatten()
+        .and_then(|clsid| reg_sz(&format!(r"HKCR\CLSID\{clsid}\LocalServer32"), None).ok().flatten())
         .map(|cmd| {
             let cmd = cmd.trim();
             if let Some(rest) = cmd.strip_prefix('"') {
@@ -112,17 +151,20 @@ fn hwp_is_64bit() -> bool {
     head.get(pe + 4..pe + 6).map(|m| u16::from_le_bytes([m[0], m[1]]) == 0x8664).unwrap_or(false)
 }
 
-/// 한글 자동화 보안 모듈이 등록돼 있게 한다. 반환: 이번에 새로 풀었거나 등록했으면 그 경로.
-///
-/// 다른 프로그램이 등록한 모듈(우리 폴더 밖, 파일 있음)이 이미 있으면 그대로 둔다.
 /// 이 환경 변수가 있으면 보안 모듈을 등록하지 않는다(값은 상관없음).
 pub const NO_SECURITY_MODULE_ENV: &str = "HWPX_KIT_NO_SECURITY_MODULE";
 
+/// 한글 자동화 보안 모듈이 등록돼 있게 한다. 반환: 이번에 새로 풀었거나 등록했으면 그 경로.
+///
+/// 다른 프로그램이 등록한 모듈(우리 폴더 밖, 파일 있음)이 이미 있으면 그대로 둔다.
+/// 등록된 값을 읽지 못하면 덮어쓰지 않고 오류로 돌려준다.
 pub fn ensure_security_module() -> Result<Option<std::path::PathBuf>> {
     let home = std::env::var_os("LOCALAPPDATA")
         .map(|d| Path::new(&d).join("hwpx-kit"))
         .context("LOCALAPPDATA 환경 변수가 없습니다")?;
-    let registered = reg_sz(MODULES_KEY, Some(MODULE_NAME)).map(std::path::PathBuf::from);
+    let registered = reg_sz(MODULES_KEY, Some(MODULE_NAME))
+        .context("등록된 보안 모듈을 확인하지 못해 등록을 건너뜁니다")?
+        .map(std::path::PathBuf::from);
     if let Some(r) = &registered
         && r.is_file()
         && !r.starts_with(&home)
@@ -135,7 +177,7 @@ pub fn ensure_security_module() -> Result<Option<std::path::PathBuf>> {
     let mut changed = false;
     if std::fs::read(&dll).ok().as_deref() != Some(bytes) {
         std::fs::create_dir_all(&home)?;
-        std::fs::write(&dll, bytes).with_context(|| format!("{} 쓰기 실패", dll.display()))?;
+        install_atomically(&dll, bytes)?;
         changed = true;
     }
     if registered.as_deref() != Some(dll.as_path()) {
@@ -150,6 +192,20 @@ pub fn ensure_security_module() -> Result<Option<std::path::PathBuf>> {
         changed = true;
     }
     Ok(changed.then_some(dll))
+}
+
+/// 임시 파일에 다 쓴 뒤 이름을 바꿔 넣는다. 여러 실행이 겹쳐도 한글이 반쯤 쓴 DLL을 읽지 않는다.
+/// 바꿔 넣지 못했어도(한글이 쓰고 있는 등) 이미 같은 내용이면 성공으로 본다.
+fn install_atomically(dll: &Path, bytes: &[u8]) -> Result<()> {
+    let tmp = dll.with_extension(format!("{}.tmp", std::process::id()));
+    std::fs::write(&tmp, bytes).with_context(|| format!("{} 쓰기 실패", tmp.display()))?;
+    let renamed = std::fs::rename(&tmp, dll);
+    let _ = std::fs::remove_file(&tmp);
+    match renamed {
+        Ok(()) => Ok(()),
+        Err(_) if std::fs::read(dll).ok().as_deref() == Some(bytes) => Ok(()),
+        Err(e) => Err(e).with_context(|| format!("{} 쓰기 실패", dll.display())),
+    }
 }
 
 /// 한글로 열어 쪽수를 세고, 원하면 PDF로 저장한다.

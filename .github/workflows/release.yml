@@ -21,6 +21,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          persist-credentials: false
+        with:
           fetch-depth: 0
 
       - name: 태그가 main에 있는지 확인
