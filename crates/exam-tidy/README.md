@@ -30,6 +30,7 @@ npm install -g exam-tidy
 | 전체 쪽수 자동 번호 | `exam-tidy fix 시험지.hwpx --auto-total-pages` (한 과목 시험지만. 수능처럼 묶은 시험지는 쓰지 않음) |
 | LaTeX → 한컴 수식 | `exam-tidy latex -- '\frac{3}{5}p' 'h_0' --hancom` (변환 결과와 크기) |
 | 글+수식으로 문단 만들기 | `exam-tidy compose 원고.txt --template 틀.hwpx -o 결과.hwpx --hancom --pdf 미리보기.pdf` |
+| 정답지 만들기 | `exam-tidy answer-key 시험지.hwpx --key 정답.json -o 정답지.hwpx --pdf 미리보기.pdf` |
 
 `compose` 원고는 한 줄이 한 문단이고, `$…$` 안을 LaTeX 수식으로 읽어 한글 수식 개체로 넣습니다.
 수식 표기 규칙은 저장소의 [docs/equation-rules.md](../../docs/equation-rules.md)를 따릅니다.
@@ -37,6 +38,24 @@ npm install -g exam-tidy
 - 모든 명령은 원본을 덮어쓰지 않습니다. `-o`를 주지 않으면 원본 옆에 `_정리`, `_수정`을 붙여 저장합니다.
 - `--json`을 붙이면 결과를 JSON으로 출력합니다.
 - 종료 코드: 0 문제 없음, 1 실행 오류, 2 규칙 위반이나 쪽수 증가가 남음.
+
+## 정답지(answer-key)
+
+시험지를 틀로 써서 용지·글꼴·머리말·쪽번호가 시험지와 같은 정답지를 만듭니다.
+
+- 1단 맨 위에 단 너비 정답 상자(10문항씩 "문항" 줄과 "정답" 줄)를 두고, 그 아래로 2단 문항별 풀이가 이어집니다.
+- 풀이는 문항마다 `번호. 정답 ②` → 정답 풀이 → `[오답]` 선지별 풀이 순서이고, 시험지의 문항 블록에 담겨 단·쪽에서 잘리지 않습니다.
+- 제목 표가 있으면 가장 큰 제목 뒤에 "정답과 풀이"(`title_suffix`로 바꿈)를 붙이고, 시험지 끝 꼬리 문단과 쓰지 않게 된 그림은 뺍니다.
+- 시험지는 문항 블록화돼 있어야 합니다(`exam-tidy fix`). 블록 수와 정답 수가 다르면 만들지 않습니다.
+
+```json
+{
+  "title_suffix": "정답과 풀이",
+  "items": [
+    {"answer": 2, "why": "정답 풀이", "wrong": ["① 오답 풀이", "③ 오답 풀이", "④ 오답 풀이"]}
+  ]
+}
+```
 
 ## fix가 하는 일
 
