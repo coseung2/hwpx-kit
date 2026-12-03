@@ -8,18 +8,23 @@
 
 | 도구 | 하는 일 | 설치 |
 |---|---|---|
-| [exam-tidy](crates/exam-tidy/README.md) | 시험지 조판 점검·정리: 문항 블록화, 문항 간 여백 정규화, 그림 비율 복원, 쪽번호 겹침 정리, 문구 바꾸기 | `npm install -g exam-tidy` |
+| [exam-tidy](crates/exam-tidy/README.md) | 시험지 조판 점검·정리: 문항 블록화, 문항 간 여백 정규화, 그림 비율 복원, 쪽번호 겹침 정리, 수식 크기·글꼴 통일, 문구 바꾸기, LaTeX 수식으로 문단 만들기 | `npm install -g exam-tidy` |
 | [report-tidy](crates/report-tidy/README.md) | 보고서 양식 정리: 제목 단계별 모양·내어쓰기, 장 쪽 나눔, 본문부터 쪽번호, 점선 탭 목차 | 직접 빌드 |
+
+## 규칙 문서
+
+- [시험지 수식·그림 표기 규칙](docs/equation-rules.md): 수식은 수식 개체로, 본문과 같은 크기로. 그림·사진은 인터넷에서 찾는 것이 우선.
 
 ## 저장소 구성
 
 ```
 crates/
-  hwpx-common/   공통 라이브러리: HWPX(zip) 입출력, OWPML 문자열 편집, 문구 바꾸기, rhwp·한글 렌더 확인
+  hwpx-common/   공통 라이브러리: HWPX(zip) 입출력, OWPML 문자열 편집, 문구 바꾸기, rhwp·한글 렌더 확인,
+                 LaTeX → 한컴 수식 변환, 수식 개체 만들기·크기 재기, 글+수식 문단 만들기
   hancom-security/ 한글 자동화 보안 승인 모듈(DLL) 소스
   exam-tidy/     시험지 정리 도구
   report-tidy/   보고서 양식 정리 도구
-docs/            규칙 문서 (보고서 양식 등)
+docs/            규칙 문서 (시험지 수식·그림, 보고서 양식 등)
 assets/
   hancom-security/ 위 모듈을 x86·x64로 빌드한 DLL(실행 파일에 들어감, scripts/build-hancom-security.ps1이 만듦)
 npm/
@@ -52,6 +57,7 @@ scripts/         빌드·배포 스크립트
 - 문서 XML을 통째로 다시 쓰지 않고 바꿀 부분만 고쳐, 한글이 만든 원래 구조를 최대한 보존합니다.
 - 구성만 보고 "됐다"고 하지 않습니다. 쪽수와 겹침은 렌더(한글 우선, rhwp 보조)로 확인합니다.
 - 한글 문서 원본과 결과물(시험지 등)은 저장소에 올리지 않습니다.
+- 용지 크기처럼 결과 모양을 크게 바꾸는 설정은 기본값으로 정하지 않습니다. 에이전트는 사용자에게 먼저 묻습니다(`exam-tidy paper --size`).
 
 ## 요구 사항
 

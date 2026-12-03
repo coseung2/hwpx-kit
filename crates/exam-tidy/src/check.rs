@@ -24,6 +24,7 @@ pub fn check(pkg: &Hwpx, sec: &str) -> (Exam, Vec<Finding>) {
     let exam = Exam::read(sec);
     let mut out = Vec::new();
     let lay = &exam.layout;
+    out.extend(crate::eq::check(sec));
     if exam.blocks.is_empty() {
         out.push(f("L0", "error", None, "문항 번호(예: '1.')로 시작하는 문단을 찾지 못했습니다.".into()));
         return (exam, out);
@@ -145,12 +146,10 @@ pub fn check(pkg: &Hwpx, sec: &str) -> (Exam, Vec<Finding>) {
     {
         let x = String::from_utf8_lossy(&e.data);
         if crate::page::total_pages(&x).1 > 0 {
-            out.push(f(
-                "L11",
-                "warn",
-                None,
-                format!("쪽번호 옆 전체 쪽수가 숫자로 고정돼 있습니다({}).", e.name.trim_start_matches("Contents/")),
-            ));
+            out.push(f("L11", "info", None, format!(
+                "쪽번호 옆 전체 쪽수가 숫자로 고정돼 있습니다({}). 여러 과목을 묶은 시험지라면 그대로 두고, 아니면 fix --auto-total-pages로 자동 번호로 바꾸세요.",
+                e.name.trim_start_matches("Contents/")
+            )));
         }
     }
     let (split_sec, _) = crate::page::split_floating(sec);

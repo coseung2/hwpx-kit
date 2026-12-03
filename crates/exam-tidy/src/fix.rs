@@ -13,6 +13,12 @@ pub struct FixOptions {
     pub gap_bottom_mm: f64,
     pub pic_width_mm: Option<f64>,
     pub keep_breaks: bool,
+    /// 수식 기본 크기를 이 값(pt)으로 통일. 없으면 문서에서 가장 많이 쓴 크기
+    pub eq_pt: Option<f64>,
+    /// 수식 글꼴. 없으면 문서에서 가장 많이 쓴 글꼴
+    pub eq_font: Option<String>,
+    /// 쪽번호 옆 숫자로 고정된 전체 쪽수를 자동 번호로 바꾼다 (묶음 시험지는 끄고 둔다)
+    pub auto_total_pages: bool,
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -26,6 +32,7 @@ pub struct FixReport {
     pub floating_split: usize,
     pub total_page_fields: usize,
     pub boxes_raised: usize,
+    pub equations: crate::eq::EqFixReport,
 }
 
 /// 테두리·채우기 없는 borderFill id. 없으면 header.xml에 새로 만든다.
@@ -165,7 +172,9 @@ pub fn fix(pkg: &mut Hwpx, opt: &FixOptions) -> Result<FixReport> {
             out.push_str(&paras.concat());
             continue;
         }
-        let h = height.unwrap_or(mm(30.0)).max(mm(5.0));
+        // 셀 높이는 '최소 높이'라 한글이 내용에 맞춰 늘린다. 어림 높이를 넣으면 넘칠 때 빈 공간이 생기므로
+        // 작은 값을 넣는다. 높이 어림은 단보다 긴 문항(R3)을 가르는 데만 쓴다.
+        let h = mm(1.0);
         let top = if k == 0 { 0 } else { mm(opt.gap_top_mm) };
         let bottom = mm(opt.gap_bottom_mm);
         let w = lay.col_w;
@@ -185,7 +194,11 @@ pub fn fix(pkg: &mut Hwpx, opt: &FixOptions) -> Result<FixReport> {
         out.push_str(&sec[exam.paras.last().unwrap().end..]);
     }
     pkg.set_text(sec_name, out);
-    let (totals, raised) = crate::page::apply(pkg)?;
+    let sec = pkg.text(sec_name)?;
+    let (sec, eqrep) = crate::eq::fix(&sec, opt.eq_pt.map(|p| (p * 100.0).round() as u32), opt.eq_font.as_deref());
+    pkg.set_text(sec_name, sec);
+    rep.equations = eqrep;
+    let (totals, raised) = crate::page::apply(pkg, opt.auto_total_pages)?;
     rep.total_page_fields = totals;
     rep.boxes_raised = raised;
     let _ = to_mm;
