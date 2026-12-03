@@ -41,7 +41,8 @@ jobs:
         shell: pwsh
         run: |
           ./scripts/pack-npm.ps1 exam-tidy
-          $tag = '${{ github.ref_name }}'.TrimStart('v')
+          # 태그 이름은 스크립트에 끼워 넣지 않고 환경 변수(데이터)로만 읽는다
+          $tag = $env:GITHUB_REF_NAME.TrimStart('v')
           $pkg = (Get-Content npm/exam-tidy/package.json -Raw | ConvertFrom-Json).version
           if ($tag -ne $pkg) { throw "태그 v$tag 와 package.json $pkg 버전이 다릅니다." }
 
@@ -49,15 +50,23 @@ jobs:
         shell: pwsh
         run: |
           Compress-Archive -Path target/release/exam-tidy.exe, LICENSE, crates/exam-tidy/README.md `
-            -DestinationPath "exam-tidy-${{ github.ref_name }}-win-x64.zip"
+            -DestinationPath "exam-tidy-$($env:GITHUB_REF_NAME)-win-x64.zip"
 
       - name: GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         shell: pwsh
         run: |
-          gh release create '${{ github.ref_name }}' "exam-tidy-${{ github.ref_name }}-win-x64.zip" `
-            --title '${{ github.ref_name }}' --generate-notes
+          $tag = $env:GITHUB_REF_NAME
+          $zip = "exam-tidy-$tag-win-x64.zip"
+          # 다시 실행할 때(예: npm 배포만 실패한 뒤) 이미 있는 Release는 만들지 않고 파일만 갈아 끼운다
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag $zip --clobber
+          } else {
+            gh release create $tag $zip --title $tag --generate-notes
+          }
+          if ($LASTEXITCODE -ne 0) { throw 'GitHub Release 실패' }
 
       - uses: actions/setup-node@v4
         with:
@@ -71,4 +80,7 @@ jobs:
         working-directory: npm/exam-tidy
         run: |
           if (-not $env:NODE_AUTH_TOKEN) { Write-Output 'NPM_TOKEN 시크릿이 없어 npm 배포를 건너뜁니다.'; exit 0 }
+          $ver = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          $published = npm view "exam-tidy@$ver" version 2>$null
+          if ($published -eq $ver) { Write-Output "exam-tidy@$ver 은 이미 npm에 있습니다."; exit 0 }
           npm publish --access public --provenance

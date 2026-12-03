@@ -89,16 +89,25 @@ fn run(cli: Cli) -> Result<i32> {
                 println!("저장: {}", out.display());
                 return Ok(0);
             }
-            // 쪽번호: 한글로 출력해 제목이 놓인 쪽을 읽고, 채운 뒤 다시 확인한다(목차 길이가 바뀌어도 본문 기준이라 대개 한 번에 맞음)
-            let mut pages = tidy::heading_pages(&render::hancom_page_texts(&out, None, HANCOM_TIMEOUT)?, &rep.headings);
+            // 쪽번호: 한글로 출력해 제목이 놓인 쪽을 읽고, 채운 뒤 다시 확인한다(본문 기준이라 대개 한 번에 맞음).
+            // 한글이 실패해도 정리본은 이미 저장돼 있으니 오류로 끝내지 않고 확인이 필요하다고 알린다.
+            let not_checked = |e: anyhow::Error| -> Result<i32> {
+                eprintln!("경고: 한글로 목차 쪽번호를 확인하지 못했습니다: {e:#}");
+                println!("저장: {} (목차 쪽번호 확인 필요)", out.display());
+                Ok(2)
+            };
+            let mut pages = match render::hancom_page_texts(&out, None, HANCOM_TIMEOUT) {
+                Ok(t) => tidy::heading_pages(&t, &rep.headings),
+                Err(e) => return not_checked(e),
+            };
             let mut ok = false;
             for _ in 0..3 {
                 let (doc, _) = build(Some(&pages))?;
                 doc.save(&out)?;
-                let check = tidy::heading_pages(
-                    &render::hancom_page_texts(&out, pdf.as_deref(), HANCOM_TIMEOUT)?,
-                    &rep.headings,
-                );
+                let check = match render::hancom_page_texts(&out, pdf.as_deref(), HANCOM_TIMEOUT) {
+                    Ok(t) => tidy::heading_pages(&t, &rep.headings),
+                    Err(e) => return not_checked(e),
+                };
                 if check == pages {
                     ok = true;
                     break;
@@ -122,7 +131,7 @@ fn run(cli: Cli) -> Result<i32> {
         Cmd::Outline { file } => {
             let mut p = pkg::Hwpx::open(&file)?;
             let rep = tidy::tidy(&mut p, &tidy::Options::default(), None)?;
-            for (lv, t) in &rep.headings {
+            for (lv, t) in &rep.outline {
                 println!("{}{}", "  ".repeat(*lv as usize - 1), t);
             }
             Ok(0)

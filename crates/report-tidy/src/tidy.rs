@@ -57,8 +57,10 @@ struct Para {
 /// 정리 결과
 #[derive(Debug, Default)]
 pub struct Report {
-    /// 목차에 넣은 제목(단계, 글)
+    /// 목차에 넣은 제목(단계, 글): 장·절
     pub headings: Vec<(u8, String)>,
+    /// 본문에서 찾은 모든 단계의 제목(단계, 글)
+    pub outline: Vec<(u8, String)>,
     pub empty_removed: usize,
     pub restyled: usize,
     pub has_toc: bool,
@@ -71,6 +73,7 @@ static PP_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"paraPrIDRef="(\d+
 static RUN_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"<hp:run charPrIDRef="(\d+)""#).unwrap());
 static PARA_PR_ATTR_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"^(<hp:p [^>]*?)paraPrIDRef="\d+""#).unwrap());
 static FIRST_RUN_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(<hp:run charPrIDRef="\d+">)"#).unwrap());
+static PAGE_BREAK_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"^<hp:p [^>]*pageBreak="1""#).unwrap());
 static PAGE_NUM_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"<hp:ctrl><hp:pageNum\b[^>]*/></hp:ctrl>").unwrap());
 
 /// 문단 자기 글자(표·글상자 안 제외). 탭은 \t로.
@@ -215,8 +218,11 @@ pub fn tidy(pkg: &mut Hwpx, opt: &Options, pages: Option<&[Option<u32>]>) -> Res
 
     let mut rep = Report { has_toc: toc_title.is_some(), ..Default::default() };
     for p in &paras[body..] {
-        if let Some(lv @ (1 | 2)) = p.level {
-            rep.headings.push((lv, p.text.trim().to_string()));
+        if let Some(lv) = p.level {
+            rep.outline.push((lv, p.text.trim().to_string()));
+            if lv <= 2 {
+                rep.headings.push((lv, p.text.trim().to_string()));
+            }
         }
     }
 
@@ -309,10 +315,18 @@ pub fn tidy(pkg: &mut Hwpx, opt: &Options, pages: Option<&[Option<u32>]>) -> Res
         }
         // 본문
         if is_blank(p) && !p.first_in_sec {
+            // 빈 문단에 걸린 쪽 나눔은 잃지 않게 다음 문단으로 옮긴다
+            if PAGE_BREAK_RE.is_match(&x) {
+                break_next = true;
+            }
             rep.empty_removed += 1;
             new_paras.push(None);
             i += 1;
             continue;
+        }
+        if break_next {
+            x = set_first_attr(&x, "pageBreak", "1");
+            break_next = false;
         }
         if let Some(lv) = p.level
             && let Some((pp, cp)) = style.get(&lv)
@@ -366,10 +380,11 @@ pub fn tidy(pkg: &mut Hwpx, opt: &Options, pages: Option<&[Option<u32>]>) -> Res
 
 /// 한글이 읽은 쪽별 글자에서 제목의 본문 기준 쪽번호를 찾는다(제목 순서대로).
 pub fn heading_pages(texts: &[String], headings: &[(u8, String)]) -> Vec<Option<u32>> {
-    let norm = |s: &str| s.chars().filter(|c| !c.is_whitespace()).collect::<String>();
+    // 공백은 지우되 탭은 남긴다: 목차 줄은 "제목\t쪽번호"라 쪽번호가 비어 있어도 본문 제목 줄과 다르다
+    let norm = |s: &str| s.chars().filter(|c| *c == '\t' || !c.is_whitespace()).collect::<String>();
     let lines: Vec<Vec<String>> = texts.iter().map(|t| t.lines().map(norm).collect()).collect();
     let Some((_, first)) = headings.first() else { return vec![] };
-    // 본문 첫 쪽: 첫 장 제목과 똑같은 줄이 있는 쪽(목차 줄은 끝에 탭·쪽번호가 붙어 다르다)
+    // 본문 첫 쪽: 첫 장 제목과 똑같은 줄이 있는 쪽(목차 줄은 끝에 탭이 붙어 다르다)
     let first = norm(first);
     let Some(start) = lines.iter().position(|ls| ls.contains(&first)) else { return vec![None; headings.len()] };
     let mut from = start;
@@ -421,6 +436,14 @@ mod tests {
         ];
         let hs = vec![(1, "Ⅰ. 서론".into()), (2, "1. 배경".into()), (1, "Ⅱ. 본론".into()), (2, "1. 배경".into())];
         assert_eq!(heading_pages(&texts, &hs), vec![Some(1), Some(1), Some(2), Some(3)]);
+    }
+
+    #[test]
+    fn pages_toc_without_numbers_is_not_body() {
+        // 첫 출력에서는 목차 쪽번호가 비어 있다(제목 뒤 탭만 있음)
+        let texts = vec!["목 차\r\nⅠ. 서론\t\r\n1. 배경\t".to_string(), "Ⅰ. 서론\r\n1. 배경".to_string()];
+        let hs = vec![(1, "Ⅰ. 서론".into()), (2, "1. 배경".into())];
+        assert_eq!(heading_pages(&texts, &hs), vec![Some(1), Some(1)]);
     }
 
     #[test]

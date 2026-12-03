@@ -76,7 +76,10 @@ hwpx-kit 도구는 한글을 처음 쓸 때 이 모듈을 알아서 설치하므
 - 다른 프로그램이 등록한 모듈이 이미 있으면 그대로 둡니다.
 - 모듈 소스를 바꿨으면 `scripts/build-hancom-security.ps1`로 DLL을 다시 만들어 함께 커밋합니다
   (`rustup target add i686-pc-windows-msvc` 필요).
-- 되돌리기: `reg delete HKCU\Software\HNC\HwpAutomation\Modules /v FilePathCheckerModule /f`
+- 도구는 한글을 쓸 때마다 등록을 확인해, 값이 지워져 있으면 다시 등록합니다.
+- 끄기: 환경 변수 `HWPX_KIT_NO_SECURITY_MODULE`(값은 아무거나)를 두면 등록하지 않습니다. 이때는 한글 보안 알림이 뜰 수 있습니다.
+- 되돌리기(끈 상태에서): `reg delete HKCU\Software\HNC\HwpAutomation\Modules /v FilePathCheckerModule /f` 후
+  `%LOCALAPPDATA%\hwpx-kit\` 폴더를 지웁니다. 다른 프로그램이 등록한 모듈이었다면 지우지 마세요.
 
 ## 라이선스
 
