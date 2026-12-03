@@ -5,6 +5,9 @@
 //! - [`replace`]: 글자 모양 경계를 지키는 문구 바꾸기
 //! - [`render`]: rhwp 쪽수·SVG, 한글 2022 자동화 쪽수·PDF
 
+pub mod compose;
+pub mod equation;
+pub mod latex;
 pub mod pkg;
 pub mod render;
 pub mod replace;
