@@ -33,6 +33,9 @@ enum Cmd {
         /// 새 시험지 파일 (.hwpx)
         #[arg(short, long)]
         output: PathBuf,
+        /// 기존 시험지의 쪽 모양과 머리말을 보존할 HWPX 틀
+        #[arg(long)]
+        template: Option<PathBuf>,
         /// 한글로 쪽수를 검증하고 미리보기 PDF 저장
         #[arg(long)]
         hancom: bool,
@@ -216,7 +219,9 @@ fn main() {
 fn run() -> Result<i32> {
     let cli = Cli::parse();
     match cli.cmd {
-        Cmd::Build { spec, output, hancom, json } => build::run(&spec, &output, hancom, json),
+        Cmd::Build { spec, output, template, hancom, json } => {
+            build::run(&spec, &output, template.as_deref(), hancom, json)
+        }
         Cmd::Schema => {
             print!("{}", build::SCHEMA);
             Ok(0)

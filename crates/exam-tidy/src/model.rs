@@ -27,9 +27,15 @@ impl Layout {
         let (l, r, t, b) =
             (num(margin, "left", 0), num(margin, "right", 0), num(margin, "top", 0), num(margin, "bottom", 0));
         let (hd, ft) = (num(margin, "header", 0), num(margin, "footer", 0));
-        // 본문 단 정의는 첫 최상위 문단의 직속 colPr
-        let paras = xml::top_level_paras(sec);
-        let first = paras.first().map(|&(s, e)| xml::strip_nested(&sec[s..e])).unwrap_or_default();
+        // 본문 단 정의: 첫 문항까지 나온 최상위 colPr 중 마지막 것(제목은 1단, 문항은 2단인 문서).
+        // 문항이 없으면 첫 문단의 colPr.
+        let paras = read_paras(sec);
+        let mut first = paras.first().map(|p| xml::strip_nested(&sec[p.start..p.end])).unwrap_or_default();
+        if let Some(q) = paras.iter().position(|p| p.qnum.is_some())
+            && let Some(p) = paras[..=q].iter().rev().find(|p| p.top_colpr)
+        {
+            first = xml::strip_nested(&sec[p.start..p.end]);
+        }
         let col = xml::first_open_tag(&first, "hp:colPr");
         let cols = num(col, "colCount", 1).max(1);
         let gap = num(col, "sameGap", 0);
@@ -173,12 +179,22 @@ fn wrapper_qnum(p: &str) -> Option<u32> {
     }
     let end = xml::element_end(p, st, "hp:tbl")?;
     let inner = &p[st..end];
-    // 셀 안 첫 문단의 글자
+    // 셀 안 첫 글자 문단(앞에 놓인 '단답형' 같은 구역 이름 상자는 건너뛴다)
     let sub = inner.find("<hp:subList")?;
-    let first_p = inner[sub..].find("<hp:p ")? + sub;
-    let pe = xml::element_end(inner, first_p, "hp:p")?;
-    let t = xml::text_of(&inner[first_p..pe], false);
-    QNUM_RE.captures(&t).and_then(|c| c[1].parse().ok())
+    let mut i = sub;
+    while let Some(off) = inner[i..].find("<hp:p ") {
+        let st = i + off;
+        let pe = xml::element_end(inner, st, "hp:p")?;
+        let t = xml::text_of(&inner[st..pe], false);
+        if !t.trim().is_empty() {
+            return QNUM_RE.captures(&t).and_then(|c| c[1].parse().ok());
+        }
+        if !inner[st..pe].contains("<hp:tbl ") {
+            return None;
+        }
+        i = pe;
+    }
+    None
 }
 
 #[derive(Debug, Clone)]
