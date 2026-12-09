@@ -170,6 +170,13 @@ fn is_wrapper_para(p: &str) -> bool {
 
 /// 문단이 "1행 1열·쪼개짐 없음" 표 하나로 감싼 문항이면 그 번호.
 fn wrapper_qnum(p: &str) -> Option<u32> {
+    let (s, e) = wrapped_stem(p)?;
+    QNUM_RE.captures(&xml::text_of(&p[s..e], false)).and_then(|c| c[1].parse().ok())
+}
+
+/// 블록 표로 감싼 문항 문단에서 번호로 시작하는 셀 안 문단의 [시작, 끝) 위치.
+/// 앞에 놓인 '5지선다형'·'단답형' 같은 구역 이름 상자 문단은 건너뛴다.
+pub fn wrapped_stem(p: &str) -> Option<(usize, usize)> {
     let (st, tbl) = xml::first_open_tag(p, "hp:tbl")?;
     if xml::attr(tbl, "rowCnt") != Some("1")
         || xml::attr(tbl, "colCnt") != Some("1")
@@ -179,17 +186,15 @@ fn wrapper_qnum(p: &str) -> Option<u32> {
     }
     let end = xml::element_end(p, st, "hp:tbl")?;
     let inner = &p[st..end];
-    // 셀 안 첫 글자 문단(앞에 놓인 '단답형' 같은 구역 이름 상자는 건너뛴다)
-    let sub = inner.find("<hp:subList")?;
-    let mut i = sub;
+    let mut i = inner.find("<hp:subList")?;
     while let Some(off) = inner[i..].find("<hp:p ") {
-        let st = i + off;
-        let pe = xml::element_end(inner, st, "hp:p")?;
-        let t = xml::text_of(&inner[st..pe], false);
+        let ps = i + off;
+        let pe = xml::element_end(inner, ps, "hp:p")?;
+        let t = xml::text_of(&inner[ps..pe], false);
         if !t.trim().is_empty() {
-            return QNUM_RE.captures(&t).and_then(|c| c[1].parse().ok());
+            return QNUM_RE.is_match(&t).then_some((st + ps, st + pe));
         }
-        if !inner[st..pe].contains("<hp:tbl ") {
+        if !inner[ps..pe].contains("<hp:tbl ") {
             return None;
         }
         i = pe;

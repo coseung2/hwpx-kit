@@ -383,6 +383,25 @@ struct Frame {
     unit: u32,
     next_id: u64,
     findings: Vec<check::Finding>,
+    /// 틀의 첫 문항 문단 머리에 있던 단 정의(예: 제목 1단 → 문항 2단). 새 첫 문항에 다시 붙인다.
+    column_ctrl: Option<String>,
+}
+
+/// 문단의 직속(중첩 아님) 단 정의 컨트롤 `<hp:ctrl><hp:colPr …>…</hp:ctrl>`.
+fn direct_column_ctrl(p: &str) -> Option<String> {
+    let mut i = 0;
+    while let Some(off) = p[i..].find("<hp:ctrl>") {
+        let st = i + off;
+        let end = xml::element_end(p, st, "hp:ctrl")?;
+        let before = &p[..st];
+        let nested = before.matches("<hp:subList").count() > before.matches("</hp:subList>").count();
+        let ctrl = &p[st..end];
+        if !nested && ctrl.contains("<hp:colPr ") {
+            return Some(ctrl.to_string());
+        }
+        i = end;
+    }
+    None
 }
 
 /// 문단의 직속 글(표·글상자 안 글은 그대로)만 지운다.
@@ -408,6 +427,19 @@ fn template_frame(mut pkg: Hwpx, replace: &[Replace], spaces: &[i64]) -> Result<
     ensure!(pkg.section_names().len() == 1, "구역이 하나인 시험지 틀만 지원합니다.");
     let (sec, _) = crate::page::split_floating(&pkg.text(SECTION)?);
     pkg.set_text(SECTION, sec);
+    // 틀의 쪽수(예: 1/4)는 옛 시험지 기준이라 새 시험지 전체 쪽수 자동 번호로 바꾼다
+    let pages: Vec<String> = pkg
+        .entries
+        .iter()
+        .filter(|e| e.name.starts_with("Contents/masterpage") || e.name.starts_with("Contents/section"))
+        .map(|e| e.name.clone())
+        .collect();
+    for name in pages {
+        let (x, n) = crate::page::total_pages(&pkg.text(&name)?);
+        if n > 0 {
+            pkg.set_text(&name, x);
+        }
+    }
     let mut findings = Vec::new();
     if !replace.is_empty() {
         let pairs: Vec<(String, String)> = replace.iter().map(|r| (r.from.clone(), r.to.clone())).collect();
@@ -444,15 +476,19 @@ fn template_frame(mut pkg: Hwpx, replace: &[Replace], spaces: &[i64]) -> Result<
         Some(p) => sec[p.start..].to_string(),
         None => sec[paras.last().unwrap().end..].to_string(),
     };
+    // 제목은 1단·문항은 2단처럼 첫 문항 문단에 단 정의가 있으면 새 첫 문항으로 옮긴다
+    let column_ctrl = (!first_question.anchor && first_question.top_colpr)
+        .then(|| direct_column_ctrl(&sec[first_question.start..first_question.end]))
+        .flatten();
 
     // 번호·발문 모양: 구역 정의 문단이 아닌 첫 문항 문단(없으면 첫 문항 문단)
     let stem_para =
         exam.blocks.iter().map(|b| &paras[b.first]).find(|p| !p.anchor).unwrap_or(&paras[exam.blocks[0].first]);
     let stem_xml = &sec[stem_para.start..stem_para.end];
     let stem_xml = if stem_para.wrapped {
-        let sub = stem_xml.find("<hp:subList").unwrap_or(0);
-        let ps = stem_xml[sub..].find("<hp:p ").map(|o| sub + o).unwrap_or(0);
-        &stem_xml[ps..xml::element_end(stem_xml, ps, "hp:p").unwrap_or(stem_xml.len())]
+        // 블록 표 안에서 번호로 시작하는 문단(앞의 구역 이름 상자는 건너뜀)
+        let (s, e) = crate::model::wrapped_stem(stem_xml).context("틀 문항 표 안에서 번호 문단을 찾지 못했습니다.")?;
+        &stem_xml[s..e]
     } else {
         stem_xml
     };
@@ -553,7 +589,7 @@ fn template_frame(mut pkg: Hwpx, replace: &[Replace], spaces: &[i64]) -> Result<
         stem_para: n(&para_id),
         plain: n(&plain),
     };
-    Ok(Frame { pkg, styles, head, tail, layout, unit, next_id, findings })
+    Ok(Frame { pkg, styles, head, tail, layout, unit, next_id, findings, column_ctrl })
 }
 
 /// rhwp 문단 간격 값 1이 한글에서 차지하는 HWPUNIT의 역수(HwpUnitChar 기록이 절반으로 저장된다)
@@ -767,25 +803,27 @@ fn generate(
 ) -> Result<(Hwpx, Vec<check::Finding>)> {
     let two = frame.is_none() && spec.layout.columns == 2;
     let custom = frame.is_some();
-    let Frame { mut pkg, styles: s, head: mut sec, tail, mut layout, unit, next_id, mut findings } = match frame {
-        Some(frame) => frame,
-        None => {
-            let (pkg, styles) = template(&spec.layout, &answer_spaces(spec))?;
-            let blank = pkg.text(SECTION)?;
-            let paras = xml::top_level_paras(&blank);
-            let &(first, first_end) = paras.first().context("내장 문서에 구역 정의 문단이 없습니다.")?;
-            Frame {
-                pkg,
-                styles,
-                head: format!("{}{}", &blank[..first], xml::strip_linesegs(&blank[first..first_end])),
-                tail: blank[paras.last().unwrap().1..].to_string(),
-                layout: Layout::read(&blank),
-                unit: spec.layout.base_unit(),
-                next_id: 1_920_000_000,
-                findings: Vec::new(),
+    let Frame { mut pkg, styles: s, head: mut sec, tail, mut layout, unit, next_id, mut findings, column_ctrl } =
+        match frame {
+            Some(frame) => frame,
+            None => {
+                let (pkg, styles) = template(&spec.layout, &answer_spaces(spec))?;
+                let blank = pkg.text(SECTION)?;
+                let paras = xml::top_level_paras(&blank);
+                let &(first, first_end) = paras.first().context("내장 문서에 구역 정의 문단이 없습니다.")?;
+                Frame {
+                    pkg,
+                    styles,
+                    head: format!("{}{}", &blank[..first], xml::strip_linesegs(&blank[first..first_end])),
+                    tail: blank[paras.last().unwrap().1..].to_string(),
+                    layout: Layout::read(&blank),
+                    unit: spec.layout.base_unit(),
+                    next_id: 1_920_000_000,
+                    findings: Vec::new(),
+                    column_ctrl: None,
+                }
             }
-        }
-    };
+        };
     let mut header = pkg.text(HEADER)?;
     let border = fix::borderless_fill(&mut header);
     let solid = solid_fill(&mut header);
@@ -815,11 +853,18 @@ fn generate(
         ));
     }
     // 2단: 첫 문항 문단 머리에 새 단 정의를 둔다(제목은 1단으로 남는다).
-    let mut column_ctrl = two.then(|| {
-        format!(
-            r##"<hp:ctrl><hp:colPr id="" type="NEWSPAPER" layout="LEFT" colCount="2" sameSz="1" sameGap="{col_gap}"><hp:colLine type="SOLID" width="0.12 mm" color="#000000"/></hp:colPr></hp:ctrl>"##
-        )
-    });
+    let mut column_ctrl = two
+        .then(|| {
+            format!(
+                r##"<hp:ctrl><hp:colPr id="" type="NEWSPAPER" layout="LEFT" colCount="2" sameSz="1" sameGap="{col_gap}"><hp:colLine type="SOLID" width="0.12 mm" color="#000000"/></hp:colPr></hp:ctrl>"##
+            )
+        })
+        .or(column_ctrl);
+    if custom {
+        // 틀 머리글의 '총 N문항'을 새 문항 수로
+        let total = spec.questions.len();
+        sec = regex::Regex::new(r"총\s*\d+\s*문항").unwrap().replace_all(&sec, format!("총 {total}문항")).into_owned();
+    }
     let mut manifest = String::new();
     let base_ref = s.base.to_string();
     let line_h = i64::from(unit) * 16 / 10;
@@ -1202,6 +1247,34 @@ mod tests {
         assert!(xml.contains("New heading") && xml.contains("New question"));
         assert!(!xml.contains("Old question") && !xml.contains("New answer"));
         assert!(!pkg.entries.iter().any(|e| e.name.starts_with("Preview/")));
+        assert!(!findings.iter().any(|f| f.level == "error"), "{findings:?}");
+        Ok(())
+    }
+
+    #[test]
+    fn keeps_two_columns_of_a_sectioned_template() -> Result<()> {
+        let old = parse(
+            &json!({
+                "header": {"title": "수학 영역"},
+                "layout": {"columns": 2},
+                "questions": [
+                    {"section": "5지선다형", "stem": "옛 문제", "choices": ["A", "B"], "answer": 1},
+                    {"type": "short", "section": "단답형", "stem": "옛 단답", "answer": "1"}
+                ]
+            })
+            .to_string(),
+        )
+        .ok()
+        .unwrap();
+        let (original, _) = build(&old, vec![])?;
+        let new = parse(r#"{"questions":[{"stem":"새 문제","choices":["A","B"],"answer":2}]}"#).ok().unwrap();
+        let frame = template_frame(original, &new.replace, &answer_spaces(&new))?;
+        assert!(frame.column_ctrl.as_deref().is_some_and(|c| c.contains(r#"colCount="2""#)));
+        let (pkg, findings) = generate(&new, vec![], &estimate_sizes(&new, frame.unit), Some(frame))?;
+        let xml = pkg.text(SECTION)?;
+        assert!(xml.contains("새 문제") && !xml.contains("옛 문제") && !xml.contains("옛 단답"));
+        assert!(xml.contains(r#"colCount="2""#), "2단 정의가 빠짐");
+        assert!(xml.contains("총 1문항") && !xml.contains("총 2문항"));
         assert!(!findings.iter().any(|f| f.level == "error"), "{findings:?}");
         Ok(())
     }
