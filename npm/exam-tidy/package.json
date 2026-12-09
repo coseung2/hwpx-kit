@@ -1,6 +1,6 @@
 {
   "name": "exam-tidy",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "시험지 HWPX 조판 점검·정리 도구 (문항 블록화, 여백 정규화, 그림 비율, 쪽번호 겹침)",
   "keywords": [
     "hwpx",
