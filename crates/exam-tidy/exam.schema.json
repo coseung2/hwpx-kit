@@ -15,6 +15,19 @@
         "subtitle": { "$ref": "#/$defs/optionalLine" }
       }
     },
+    "replace": {
+      "type": "array",
+      "description": "--template에만 적용하는 글자 치환. 제목이나 머리말의 기존 문구를 지정합니다.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["from", "to"],
+        "properties": {
+          "from": { "$ref": "#/$defs/line" },
+          "to": { "type": "string", "pattern": "^[^\r\n]*$" }
+        }
+      }
+    },
     "layout": {
       "type": "object",
       "additionalProperties": false,

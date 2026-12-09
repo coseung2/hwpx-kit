@@ -76,6 +76,14 @@ exam-tidy build spec.json -o 조선전기.hwpx --hancom --json
 - 명세 오류는 `--json`의 `errors[].path`(0부터 세는 배열 위치)와 종료 코드 1로 알립니다. 문항을 한 쪽에 묶기 어렵다고 판단하면 `findings`와 종료 코드 2를 반환합니다. 이 경우 새 파일을 만들지 않습니다.
 - 설치된 `exam-tidy --help`에 `build`가 없으면 이 저장소 루트에서 `cargo run --locked --quiet -p exam-tidy -- build spec.json -o 조선전기.hwpx --json`으로 실행할 수 있습니다.
 
+## 기존 시험지 양식으로 새 시험지 만들기
+
+```powershell
+exam-tidy build spec.json --template 수능형_참고시험지.hwpx -o 새시험지.hwpx --hancom --json
+```
+
+한 구역짜리 HWPX에서 `1.`처럼 번호로 시작하는 본문을 새 문항으로 바꿉니다. 틀의 용지 크기, 단 설정, 머리말·꼬리말·바탕쪽을 유지하므로 `layout`의 용지 여백·단 수·단 간격·글자 크기는 사용하지 않습니다. `replace` 배열에 `{"from":"독서 영역","to":"수학 영역"}`처럼 틀의 문구를 지정합니다. 글자 모양 경계를 가로지르는 문구는 여러 항목으로 나누세요. `header`로 새 제목을 찍지 않으며, 틀에 고정된 전체 쪽 번호는 인쇄 미리보기에서 따로 확인하세요.
+
 ## 기존 시험지 사용법
 
 | 할 일 | 명령 |

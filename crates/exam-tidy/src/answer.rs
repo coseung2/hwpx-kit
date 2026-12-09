@@ -171,7 +171,7 @@ fn table_head(p: &str, st: usize, end: usize) -> &str {
 }
 
 /// 첫 문단 안 용지 기준으로 띄운 제목 표의 구간.
-fn title_table(p: &str) -> Option<(usize, usize)> {
+pub(crate) fn title_table(p: &str) -> Option<(usize, usize)> {
     let mut i = 0;
     while let Some(off) = p[i..].find("<hp:tbl ") {
         let st = i + off;
@@ -216,7 +216,7 @@ fn add_title_suffix(table: &str, header: &str, suffix: &str) -> Option<String> {
     Some(format!("{}{}{}{}", &table[..ps], &para[..close], insert, &table[ps + close..]))
 }
 
-fn char_heights(header: &str) -> std::collections::HashMap<String, i64> {
+pub(crate) fn char_heights(header: &str) -> std::collections::HashMap<String, i64> {
     Regex::new(r#"<hh:charPr id="(\d+)" height="(\d+)""#)
         .unwrap()
         .captures_iter(header)
@@ -354,17 +354,17 @@ fn border_fill(id: u32, face: &str) -> String {
     )
 }
 
-fn item_xml(header: &str, tag: &str, id: &str) -> Option<String> {
+pub(crate) fn item_xml(header: &str, tag: &str, id: &str) -> Option<String> {
     let re = Regex::new(&format!(r#"(?s)<{tag} id="{id}"[ >].*?</{tag}>"#)).ok()?;
     re.find(header).map(|m| m.as_str().to_string())
 }
 
-fn set_id(x: &str, id: u32) -> String {
+pub(crate) fn set_id(x: &str, id: u32) -> String {
     Regex::new(r#"^(<[\w:]+ id=")\d+"#).unwrap().replace(x, format!("${{1}}{id}")).into_owned()
 }
 
 /// 목록(`list`) 끝에 새 항목을 더하고 itemCnt를 늘린다. 새 번호를 돌려준다.
-fn add_item(header: &mut String, list: &str, tag: &str, make: impl FnOnce(u32) -> String) -> Result<String> {
+pub(crate) fn add_item(header: &mut String, list: &str, tag: &str, make: impl FnOnce(u32) -> String) -> Result<String> {
     let max = Regex::new(&format!(r#"<{tag} id="(\d+)""#))
         .unwrap()
         .captures_iter(header)
@@ -383,7 +383,7 @@ fn add_item(header: &mut String, list: &str, tag: &str, make: impl FnOnce(u32) -
 }
 
 /// 이제 쓰지 않는 그림(BinData)과 목록 항목을 뺀다.
-fn drop_unused_images(pkg: &mut Hwpx) -> Result<usize> {
+pub(crate) fn drop_unused_images(pkg: &mut Hwpx) -> Result<usize> {
     let used: String = pkg
         .entries
         .iter()

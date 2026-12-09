@@ -153,11 +153,21 @@ impl Question {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct Replace {
+    from: String,
+    to: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Spec {
     #[serde(default)]
     header: Header,
     #[serde(default)]
     layout: LayoutSpec,
+    /// 틀(--template)의 제목·머리말 글 바꾸기. 문항을 채우기 전에 틀에만 적용한다.
+    #[serde(default)]
+    replace: Vec<Replace>,
     questions: Vec<Question>,
 }
 
@@ -220,6 +230,14 @@ fn parse(text: &str) -> Result<Spec, Vec<SpecError>> {
     ] {
         if let Some(v) = value {
             text_fields.push((format!("header.{key}"), v, false));
+        }
+    }
+    for (i, r) in spec.replace.iter().enumerate() {
+        if r.from.trim().is_empty() {
+            error(format!("replace[{i}].from"), "바꿀 글자를 쓰세요.");
+        }
+        if r.from.contains(['\n', '\r']) || r.to.contains(['\n', '\r']) {
+            error(format!("replace[{i}]"), "바꿀 글은 한 줄이어야 합니다.");
         }
     }
     if !(1..=MAX_QUESTIONS).contains(&spec.questions.len()) {
@@ -329,8 +347,7 @@ fn math_sources(spec: &Spec) -> Vec<String> {
 }
 
 /// rhwp로 어림한 수식 크기
-fn estimate_sizes(spec: &Spec) -> HashMap<String, EqSize> {
-    let unit = spec.layout.base_unit();
+fn estimate_sizes(spec: &Spec, unit: u32) -> HashMap<String, EqSize> {
     math_sources(spec)
         .into_iter()
         .map(|m| {
@@ -349,6 +366,194 @@ struct Styles {
     student: usize,
     /// 풀이 칸(문단 아래 간격, HWPUNIT) → 문단 모양 id
     space: HashMap<i64, usize>,
+    /// 문항 번호 글자, 발문 글자, 발문 문단(틀에서는 내어쓰기), 그 밖의 본문 문단
+    number: usize,
+    stem: usize,
+    stem_para: usize,
+    plain: usize,
+}
+
+/// 틀 문서에서 가져온 바탕: 문항 앞(구역 정의·제목·머리말)과 뒤(확인 사항 등)
+struct Frame {
+    pkg: Hwpx,
+    styles: Styles,
+    head: String,
+    tail: String,
+    layout: Layout,
+    unit: u32,
+    next_id: u64,
+    findings: Vec<check::Finding>,
+}
+
+/// 문단의 직속 글(표·글상자 안 글은 그대로)만 지운다.
+fn clear_direct_text(p: &str) -> String {
+    let re = regex::Regex::new(r"(?s)<hp:t(?:\s[^>]*[^/>])?>.*?</hp:t>").unwrap();
+    let mut out = String::with_capacity(p.len());
+    let mut last = 0;
+    for m in re.find_iter(p) {
+        let before = &p[..m.start()];
+        let nested = before.matches("<hp:subList").count() > before.matches("</hp:subList>").count();
+        out.push_str(&p[last..m.start()]);
+        out.push_str(if nested { m.as_str() } else { "<hp:t/>" });
+        last = m.end();
+    }
+    out.push_str(&p[last..]);
+    out
+}
+
+/// 틀 시험지를 바탕으로: 첫 문단(구역 정의·머리말·꼬리말·첫 쪽 제목)과 꼬리(확인 사항)는 두고
+/// 문항은 모두 뺀다. 번호·발문 글자와 발문 문단 모양은 틀의 문항에서 읽는다.
+fn template_frame(mut pkg: Hwpx, replace: &[Replace], spaces: &[i64]) -> Result<Frame> {
+    use crate::answer::{add_item, char_heights, drop_unused_images, item_xml, set_id};
+    ensure!(pkg.section_names().len() == 1, "구역이 하나인 시험지 틀만 지원합니다.");
+    let (sec, _) = crate::page::split_floating(&pkg.text(SECTION)?);
+    pkg.set_text(SECTION, sec);
+    let mut findings = Vec::new();
+    if !replace.is_empty() {
+        let pairs: Vec<(String, String)> = replace.iter().map(|r| (r.from.clone(), r.to.clone())).collect();
+        for r in hwpx_common::replace::replace(&mut pkg, &pairs)? {
+            if r.replaced == 0 || !r.missed.is_empty() {
+                findings.push(check::Finding {
+                    code: "L19",
+                    level: "warn",
+                    question: None,
+                    message: format!(
+                        "틀에서 '{}'를 {}곳 바꿨고, 글자 모양 경계에 걸려 못 바꾼 곳이 {}곳입니다.",
+                        r.from,
+                        r.replaced,
+                        r.missed.len()
+                    ),
+                });
+            }
+        }
+    }
+    let sec = pkg.text(SECTION)?;
+    let exam = crate::model::Exam::read(&sec);
+    let paras = &exam.paras;
+    let first = paras.first().context("틀 문서에 문단이 없습니다.")?;
+    ensure!(first.anchor, "틀의 첫 문단에 구역 정의가 없습니다.");
+    ensure!(!exam.blocks.is_empty(), "틀에서 문항 번호(예: '1.')로 시작하는 문단을 찾지 못했습니다.");
+    let first_question = &paras[exam.blocks[0].first];
+    let head = if first_question.start == first.start {
+        ensure!(!first_question.wrapped, "첫 문단의 구역 정의와 문항 블록을 분리한 틀을 사용하세요.");
+        format!("{}{}", &sec[..first.start], xml::strip_linesegs(&clear_direct_text(&sec[first.start..first.end])))
+    } else {
+        xml::strip_linesegs(&sec[..first_question.start])
+    };
+    let tail = match paras.get(exam.tail_start) {
+        Some(p) => sec[p.start..].to_string(),
+        None => sec[paras.last().unwrap().end..].to_string(),
+    };
+
+    // 번호·발문 모양: 구역 정의 문단이 아닌 첫 문항 문단(없으면 첫 문항 문단)
+    let stem_para =
+        exam.blocks.iter().map(|b| &paras[b.first]).find(|p| !p.anchor).unwrap_or(&paras[exam.blocks[0].first]);
+    let stem_xml = &sec[stem_para.start..stem_para.end];
+    let stem_xml = if stem_para.wrapped {
+        let sub = stem_xml.find("<hp:subList").unwrap_or(0);
+        let ps = stem_xml[sub..].find("<hp:p ").map(|o| sub + o).unwrap_or(0);
+        &stem_xml[ps..xml::element_end(stem_xml, ps, "hp:p").unwrap_or(stem_xml.len())]
+    } else {
+        stem_xml
+    };
+    let direct = xml::strip_nested(stem_xml);
+    let run_re = regex::Regex::new(r#"(?s)<hp:run charPrIDRef="(\d+)"[^>]*>(.*?)</hp:run>"#).unwrap();
+    let mut number = None;
+    let mut stem = None;
+    for c in run_re.captures_iter(&direct) {
+        let text = xml::text_of(&format!("<hp:p>{}</hp:p>", &c[2]), true);
+        if text.trim().is_empty() {
+            continue;
+        }
+        if number.is_none() {
+            number = Some(c[1].to_string());
+            if text
+                .trim_start()
+                .trim_start_matches(|c: char| c.is_ascii_digit())
+                .trim_start_matches('.')
+                .trim()
+                .is_empty()
+            {
+                continue; // 번호만 든 글자 모양
+            }
+        }
+        stem = Some(c[1].to_string());
+        break;
+    }
+    let number = number.context("틀 문항의 번호 글자 모양을 찾지 못했습니다.")?;
+    let stem = stem.unwrap_or_else(|| number.clone());
+    let para_id = xml::attr(&stem_xml[..stem_xml.find('>').unwrap_or(0)], "paraPrIDRef").unwrap_or("0").to_string();
+
+    let mut header = pkg.text(HEADER)?;
+    let unit = char_heights(&header).get(&stem).copied().filter(|&h| h > 0).unwrap_or(1000) as u32;
+    let text_xml = item_xml(&header, "hh:charPr", &stem).context("발문 글자 모양")?;
+    let bold_xml = if text_xml.contains("<hh:bold/>") {
+        text_xml.clone()
+    } else if let Some(p) = text_xml.find("<hh:underline") {
+        format!("{}<hh:bold/>{}", &text_xml[..p], &text_xml[p..])
+    } else {
+        text_xml.replace("</hh:charPr>", "<hh:bold/></hh:charPr>")
+    };
+    let bold = add_item(&mut header, "hh:charProperties", "hh:charPr", |id| set_id(&bold_xml, id))?;
+    let emphasis_xml = regex::Regex::new(r#"<hh:underline type="\w+""#)
+        .unwrap()
+        .replace(&bold_xml, r#"<hh:underline type="BOTTOM""#)
+        .into_owned();
+    let emphasis = add_item(&mut header, "hh:charProperties", "hh:charPr", |id| set_id(&emphasis_xml, id))?;
+    let para_xml = item_xml(&header, "hh:paraPr", &para_id).context("발문 문단 모양")?;
+    let flat = regex::Regex::new(r#"<hc:(intent|left|prev|next) value="-?\d+""#)
+        .unwrap()
+        .replace_all(&para_xml, r#"<hc:$1 value="0""#)
+        .into_owned();
+    let plain = add_item(&mut header, "hh:paraProperties", "hh:paraPr", |id| set_id(&flat, id))?;
+    let centered =
+        regex::Regex::new(r#"horizontal="\w+""#).unwrap().replace(&flat, r#"horizontal="CENTER""#).into_owned();
+    let center = add_item(&mut header, "hh:paraProperties", "hh:paraPr", |id| set_id(&centered, id))?;
+    let mut space = HashMap::new();
+    let after = regex::Regex::new(r#"<hc:next value="0""#).unwrap();
+    for &v in spaces {
+        if v > 0 && !space.contains_key(&v) {
+            // HwpUnitChar 기록(case)은 HWPUNIT 그대로, 옛 기록(default)은 두 배
+            let mut k = 0;
+            let x = after
+                .replace_all(&flat, |_: &regex::Captures| {
+                    k += 1;
+                    format!(r#"<hc:next value="{}""#, if k == 1 { v } else { v * 2 })
+                })
+                .into_owned();
+            let id = add_item(&mut header, "hh:paraProperties", "hh:paraPr", |id| set_id(&x, id))?;
+            space.insert(v, id.parse()?);
+        }
+    }
+    pkg.set_text(HEADER, header);
+    let next_id = regex::Regex::new(r#"<hp:(?:tbl|pic|rect|equation|container|ellipse|line) id="(\d+)""#)
+        .unwrap()
+        .captures_iter(&sec)
+        .filter_map(|c| c[1].parse::<u64>().ok())
+        .max()
+        .unwrap_or(1_920_000_000)
+        .max(1_920_000_000);
+    let layout = Layout::read(&sec);
+    // 바탕에 문항을 넣기 전 빈 바탕으로 둔다(옛 문항 그림은 이때 빠진다)
+    pkg.set_text(SECTION, format!("{head}{tail}"));
+    drop_unused_images(&mut pkg)?;
+    pkg.entries.retain(|e| !e.name.starts_with("Preview/"));
+    let n = |s: &str| s.parse::<usize>().unwrap_or(0);
+    let stem_id = n(&stem);
+    let styles = Styles {
+        base: stem_id,
+        bold: n(&bold),
+        emphasis: n(&emphasis),
+        title: n(&bold),
+        center: n(&center),
+        student: n(&center),
+        space,
+        number: n(&number),
+        stem: stem_id,
+        stem_para: n(&para_id),
+        plain: n(&plain),
+    };
+    Ok(Frame { pkg, styles, head, tail, layout, unit, next_id, findings })
 }
 
 /// rhwp 문단 간격 값 1이 한글에서 차지하는 HWPUNIT의 역수(HwpUnitChar 기록이 절반으로 저장된다)
@@ -385,8 +590,19 @@ fn template(layout: &LayoutSpec, spaces: &[i64]) -> Result<(Hwpx, Styles)> {
             doc_info.para_shapes.push(rhwp::model::style::ParaShape { spacing_after, ..plain.clone() });
         }
     }
-    let styles =
-        Styles { base, bold: base + 1, emphasis: base + 2, title: base + 3, center, student: center + 1, space };
+    let styles = Styles {
+        base,
+        bold: base + 1,
+        emphasis: base + 2,
+        title: base + 3,
+        center,
+        student: center + 1,
+        space,
+        number: base + 1,
+        stem: base + 1,
+        stem_para: 0,
+        plain: 0,
+    };
     let bytes = rhwp::serializer::hwpx::serialize_hwpx(doc)
         .map_err(|e| anyhow::anyhow!("내장 빈 문서를 HWPX로 만들지 못함: {e:?}"))?;
     Ok((Hwpx::from_bytes(&bytes)?, styles))
@@ -535,59 +751,75 @@ fn text_width(text: &str, eqs: &HashMap<String, EqSize>, unit: u32) -> i64 {
     w
 }
 
+fn answer_spaces(spec: &Spec) -> Vec<i64> {
+    spec.questions
+        .iter()
+        .flat_map(|q| q.space_mm.iter().chain(q.parts.iter().filter_map(|p| p.space_mm.as_ref())))
+        .map(|&v| mm(v))
+        .collect()
+}
+
 fn generate(
     spec: &Spec,
     mut pictures: Vec<Option<Picture>>,
     eqs: &HashMap<String, EqSize>,
+    frame: Option<Frame>,
 ) -> Result<(Hwpx, Vec<check::Finding>)> {
-    let spaces: Vec<i64> = spec
-        .questions
-        .iter()
-        .flat_map(|q| q.space_mm.iter().chain(q.parts.iter().filter_map(|p| p.space_mm.as_ref())))
-        .map(|&v| mm(v))
-        .collect();
-    let (mut pkg, s) = template(&spec.layout, &spaces)?;
+    let two = frame.is_none() && spec.layout.columns == 2;
+    let custom = frame.is_some();
+    let Frame { mut pkg, styles: s, head: mut sec, tail, mut layout, unit, next_id, mut findings } = match frame {
+        Some(frame) => frame,
+        None => {
+            let (pkg, styles) = template(&spec.layout, &answer_spaces(spec))?;
+            let blank = pkg.text(SECTION)?;
+            let paras = xml::top_level_paras(&blank);
+            let &(first, first_end) = paras.first().context("내장 문서에 구역 정의 문단이 없습니다.")?;
+            Frame {
+                pkg,
+                styles,
+                head: format!("{}{}", &blank[..first], xml::strip_linesegs(&blank[first..first_end])),
+                tail: blank[paras.last().unwrap().1..].to_string(),
+                layout: Layout::read(&blank),
+                unit: spec.layout.base_unit(),
+                next_id: 1_920_000_000,
+                findings: Vec::new(),
+            }
+        }
+    };
     let mut header = pkg.text(HEADER)?;
     let border = fix::borderless_fill(&mut header);
     let solid = solid_fill(&mut header);
     pkg.set_text(HEADER, header);
-    let blank = pkg.text(SECTION)?;
-    let paras = xml::top_level_paras(&blank);
-    let &(first, first_end) = paras.first().context("내장 문서에 구역 정의 문단이 없습니다.")?;
-    let mut sec = blank[..first].to_string();
-    sec.push_str(&xml::strip_linesegs(&blank[first..first_end]));
-    let mut layout = Layout::read(&blank);
-    let two = spec.layout.columns == 2;
     let col_gap = mm(spec.layout.column_gap_mm);
     if two {
         layout.cols = 2;
         layout.col_gap = col_gap;
         layout.col_w = (layout.page_w - 2 * mm(spec.layout.margin_mm) - col_gap) / 2;
     }
-    let unit = spec.layout.base_unit();
-    let mut ink = Ink { s: &s, eqs, unit, next: 1_920_000_000 };
-    let h = &spec.header;
-    let top = [h.top.as_deref(), h.period.as_deref()].into_iter().flatten().collect::<Vec<_>>().join("   |   ");
-    if !top.is_empty() {
-        sec.push_str(&ink.para(&top, s.center, s.base));
+    let mut ink = Ink { s: &s, eqs, unit, next: next_id };
+    if !custom {
+        let h = &spec.header;
+        let top = [h.top.as_deref(), h.period.as_deref()].into_iter().flatten().collect::<Vec<_>>().join("   |   ");
+        if !top.is_empty() {
+            sec.push_str(&ink.para(&top, s.center, s.base));
+        }
+        sec.push_str(&ink.para(h.title.as_deref().unwrap_or("학습 확인 문제"), s.center, s.title));
+        if let Some(subtitle) = &h.subtitle {
+            sec.push_str(&ink.para(subtitle, s.center, s.base));
+        }
+        let total = spec.questions.len();
+        sec.push_str(&ink.para(
+            &format!("학년 ______    반 ______    번호 ______    이름 ______________    |    총 {total}문항"),
+            s.student,
+            s.base,
+        ));
     }
-    sec.push_str(&ink.para(h.title.as_deref().unwrap_or("학습 확인 문제"), s.center, s.title));
-    if let Some(subtitle) = &h.subtitle {
-        sec.push_str(&ink.para(subtitle, s.center, s.base));
-    }
-    let total = spec.questions.len();
-    sec.push_str(&ink.para(
-        &format!("학년 ______    반 ______    번호 ______    이름 ______________    |    총 {total}문항"),
-        s.student,
-        s.base,
-    ));
     // 2단: 첫 문항 문단 머리에 새 단 정의를 둔다(제목은 1단으로 남는다).
     let mut column_ctrl = two.then(|| {
         format!(
             r##"<hp:ctrl><hp:colPr id="" type="NEWSPAPER" layout="LEFT" colCount="2" sameSz="1" sameGap="{col_gap}"><hp:colLine type="SOLID" width="0.12 mm" color="#000000"/></hp:colPr></hp:ctrl>"##
         )
     });
-    let mut findings = Vec::new();
     let mut manifest = String::new();
     let base_ref = s.base.to_string();
     let line_h = i64::from(unit) * 16 / 10;
@@ -632,7 +864,14 @@ fn generate(
         }
         let stem = format!("{number}. {}", q.stem.trim());
         height += lines_in(&stem, col_w) * line_h;
-        inner.push_str(&ink.para(&stem, 0, s.bold));
+        if custom {
+            let mut p = ink.para(q.stem.trim(), s.stem_para, s.stem);
+            let pos = p.find('>').unwrap() + 1;
+            p.insert_str(pos, &ink.runs(&format!("{number}. "), s.number, s.emphasis));
+            inner.push_str(&p);
+        } else {
+            inner.push_str(&ink.para(&stem, s.stem_para, s.stem));
+        }
         let boxed = |ink: &mut Ink, lines: &[String], title: Option<&str>| -> (String, i64) {
             let inner_w = col_w - 2 * box_pad.0;
             let mut body = String::new();
@@ -642,7 +881,7 @@ fn generate(
                 h += line_h;
             }
             for line in lines {
-                body.push_str(&ink.para(line.trim(), 0, s.base));
+                body.push_str(&ink.para(line.trim(), s.plain, s.base));
                 h += lines_in(line, inner_w) * line_h;
             }
             (ink.table(0, &[vec![body]], &[col_w], &solid, box_pad, box_margin, line_h), h)
@@ -656,14 +895,14 @@ fn generate(
             } else {
                 for line in &lines {
                     height += lines_in(line, col_w) * line_h;
-                    inner.push_str(&ink.para(line.trim(), 0, s.base));
+                    inner.push_str(&ink.para(line.trim(), s.plain, s.base));
                 }
             }
         }
         if let Some(source) = &q.source {
             let text = format!("〈{}〉", source.trim());
             height += lines_in(&text, col_w) * line_h;
-            inner.push_str(&ink.para(&text, 0, s.base));
+            inner.push_str(&ink.para(&text, s.plain, s.base));
         }
         if let Some(picture) = pictures.get_mut(i).and_then(Option::take) {
             let width = q.pic_width(&spec.layout).min(col_w);
@@ -698,14 +937,14 @@ fn generate(
             match layout_kind {
                 ChoicesLayout::Inline => {
                     height += lines_in(&inline, col_w) * line_h;
-                    inner.push_str(&ink.para(&inline, 0, s.base));
+                    inner.push_str(&ink.para(&inline, s.plain, s.base));
                 }
                 ChoicesLayout::Grid => {
                     let mut rows = Vec::new();
                     for chunk in choices.chunks(per_row) {
-                        let mut row: Vec<String> = chunk.iter().map(|c| ink.para(c, 0, s.base)).collect();
+                        let mut row: Vec<String> = chunk.iter().map(|c| ink.para(c, s.plain, s.base)).collect();
                         while row.len() < per_row {
-                            row.push(ink.para(" ", 0, s.base));
+                            row.push(ink.para(" ", s.plain, s.base));
                         }
                         height += line_h;
                         rows.push(row);
@@ -716,7 +955,7 @@ fn generate(
                 _ => {
                     for choice in &choices {
                         height += lines_in(choice, col_w) * line_h;
-                        inner.push_str(&ink.para(choice, 0, s.base));
+                        inner.push_str(&ink.para(choice, s.plain, s.base));
                     }
                 }
             }
@@ -732,7 +971,7 @@ fn generate(
             .iter()
             .map(|p| {
                 tall |= too_tall(lines_in(&p.text, col_w) * line_h);
-                (ink.para(p.text.trim(), 0, s.base), mm(p.space_mm.unwrap_or(0.0)))
+                (ink.para(p.text.trim(), s.plain, s.base), mm(p.space_mm.unwrap_or(0.0)))
             })
             .collect();
         if tall {
@@ -752,7 +991,7 @@ fn generate(
             emit(&mut sec, &para, (0, gap_bottom), space, id);
         }
     }
-    sec.push_str(&blank[paras.last().unwrap().1..]);
+    sec.push_str(&tail);
     pkg.set_text(SECTION, sec);
     if !manifest.is_empty() {
         let mut hpf = pkg.text("Contents/content.hpf")?;
@@ -760,8 +999,8 @@ fn generate(
         hpf.insert_str(pos, &manifest);
         pkg.set_text("Contents/content.hpf", hpf);
     }
-    if findings.is_empty() {
-        findings = check::check(&pkg, &pkg.text(SECTION)?).1;
+    if findings.iter().all(|f| f.level != "error") {
+        findings.extend(check::check(&pkg, &pkg.text(SECTION)?).1);
     }
     Ok((pkg, findings))
 }
@@ -794,7 +1033,7 @@ fn save_new(path: &Path, data: &[u8]) -> Result<()> {
     OpenOptions::new().write(true).create_new(true).open(path).with_context(ctx)?.write_all(data).with_context(ctx)
 }
 
-pub fn run(input: &Path, output: &Path, hancom: bool, as_json: bool) -> Result<i32> {
+pub fn run(input: &Path, output: &Path, template_path: Option<&Path>, hancom: bool, as_json: bool) -> Result<i32> {
     let text = fs::read_to_string(input).with_context(|| format!("명세를 읽지 못했습니다: {}", input.display()))?;
     let spec = match parse(&text) {
         Ok(spec) => spec,
@@ -862,20 +1101,25 @@ pub fn run(input: &Path, output: &Path, hancom: bool, as_json: bool) -> Result<i
         }
         return Ok(1);
     }
+    ensure!(template_path.is_some() || spec.replace.is_empty(), "replace에는 --template이 필요합니다.");
+    let frame = template_path
+        .map(|path| template_frame(Hwpx::open(path)?, &spec.replace, &answer_spaces(&spec)))
+        .transpose()?;
+    let unit = frame.as_ref().map_or_else(|| spec.layout.base_unit(), |f| f.unit);
     let eqs = if hancom {
         let sources = math_sources(&spec);
         let scripts: Vec<String> = sources.iter().map(|m| latex::to_hancom(m).script).collect();
         let sizes = if scripts.is_empty() {
             Vec::new()
         } else {
-            render::hancom_measure_equations(&scripts, spec.layout.base_unit(), crate::HANCOM_TIMEOUT)
+            render::hancom_measure_equations(&scripts, unit, crate::HANCOM_TIMEOUT)
                 .context("한글로 수식 크기를 재지 못했습니다.")?
         };
         sources.into_iter().zip(sizes).collect()
     } else {
-        estimate_sizes(&spec)
+        estimate_sizes(&spec, unit)
     };
-    let (pkg, mut findings) = generate(&spec, pictures, &eqs)?;
+    let (pkg, mut findings) = generate(&spec, pictures, &eqs, frame)?;
     let questions = spec.questions.len();
     let errors = findings.iter().filter(|f| f.level == "error").count();
     if errors > 0 {
@@ -943,7 +1187,23 @@ mod tests {
     use super::*;
 
     fn build(spec: &Spec, pictures: Vec<Option<Picture>>) -> Result<(Hwpx, Vec<check::Finding>)> {
-        generate(spec, pictures, &estimate_sizes(spec))
+        generate(spec, pictures, &estimate_sizes(spec, spec.layout.base_unit()), None)
+    }
+
+    #[test]
+    fn replaces_old_questions_without_losing_template_heading() -> Result<()> {
+        let old = parse(r#"{"header":{"title":"Old heading"},"questions":[{"stem":"Old question","choices":["A","B"],"answer":1}]}"#).ok().unwrap();
+        let (mut original, _) = build(&old, vec![])?;
+        original.set_text("Preview/PrvText.txt", "Old question".into());
+        let new = parse(r#"{"replace":[{"from":"Old heading","to":"New heading"}],"questions":[{"type":"short","stem":"New question","answer":"New answer"}]}"#).ok().unwrap();
+        let frame = template_frame(original, &new.replace, &answer_spaces(&new))?;
+        let (pkg, findings) = generate(&new, vec![], &estimate_sizes(&new, frame.unit), Some(frame))?;
+        let xml = pkg.text(SECTION)?;
+        assert!(xml.contains("New heading") && xml.contains("New question"));
+        assert!(!xml.contains("Old question") && !xml.contains("New answer"));
+        assert!(!pkg.entries.iter().any(|e| e.name.starts_with("Preview/")));
+        assert!(!findings.iter().any(|f| f.level == "error"), "{findings:?}");
+        Ok(())
     }
 
     #[test]
