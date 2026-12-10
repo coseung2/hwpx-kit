@@ -8,7 +8,7 @@
 
 | 도구 | 하는 일 | 설치 |
 |---|---|---|
-| [exam-tidy](crates/exam-tidy/README.md) | 양식 없는 A4 시험지 생성, 기존 시험지 조판 점검·정리: 문항 블록화, 문항 간 여백 정규화, 그림 비율 복원, 쪽번호 겹침 정리, 수식 크기·글꼴 통일, 문구 바꾸기, LaTeX 수식으로 문단 만들기 | `npm install -g exam-tidy` |
+| [exam-tidy](crates/exam-tidy/README.md) | 틀 파일 없이 기본·수능형 시험지와 정답지 생성, 기존 시험지 조판 점검·정리: 문항 블록화, 문항 간 여백 정규화, 그림 비율 복원, 쪽번호 겹침 정리, 수식 크기·글꼴 통일, 문구 바꾸기, LaTeX 수식으로 문단 만들기 | `npm install -g exam-tidy` |
 | [report-tidy](crates/report-tidy/README.md) | 보고서 양식 정리: 제목 단계별 모양·내어쓰기, 장 쪽 나눔, 본문부터 쪽번호, 점선 탭 목차 | 직접 빌드 |
 
 ## 규칙 문서
@@ -30,7 +30,7 @@ assets/
 npm/
   exam-tidy/     npm 배포용 패키지(실행 파일은 scripts/pack-npm.ps1이 채움)
 licenses/        실행 파일에 들어가는 rhwp·폰트·Rust 크레이트 라이선스 고지
-scripts/         빌드·배포 스크립트
+scripts/         빌드·배포 스크립트, 줄넘김 맞추기, 자료 그림 카드 만들기(exam_cards.py)
 ```
 
 새 도구는 `crates/<도구>`에 만들고 `hwpx-common`을 가져다 씁니다. npm으로 배포할 도구는 `npm/<도구>/`에

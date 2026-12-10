@@ -12,7 +12,8 @@
         "title": { "$ref": "#/$defs/optionalLine", "default": "학습 확인 문제" },
         "top": { "$ref": "#/$defs/optionalLine" },
         "period": { "$ref": "#/$defs/optionalLine" },
-        "subtitle": { "$ref": "#/$defs/optionalLine" }
+        "subtitle": { "$ref": "#/$defs/optionalLine", "description": "수능형에서는 제목 뒤 괄호에 넣는 범위(예: 소수의 곱셈)." },
+        "notice": { "$ref": "#/$defs/optionalLine", "description": "수능형만. 마지막 문항 뒤 '확인 사항' 상자에 넣을 글." }
       }
     },
     "replace": {
@@ -32,6 +33,7 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "style": { "enum": ["plain", "suneung"], "default": "plain", "description": "plain: 기본 학습지. suneung: 수능형(제목부·성명 칸·쪽 머리말·쪽번호 상자, 2단)이고 _정답.hwpx도 만듭니다. 기본값이 2단, 여백 14, 글자 10pt, 그림 폭 72, 문항 아래 여백 6으로 바뀝니다." },
         "columns": { "enum": [1, 2], "default": 1, "description": "2이면 제목은 1단, 문항은 2단(가운데 세로줄)." },
         "column_gap_mm": { "type": "number", "minimum": 0, "maximum": 30, "default": 8 },
         "margin_mm": { "type": "number", "minimum": 5, "maximum": 40, "default": 20, "description": "왼쪽·오른쪽 쪽 여백." },
@@ -58,6 +60,7 @@
           "source": { "$ref": "#/$defs/optionalLine", "description": "학생용에 표시할 출처. 확인한 경우만 넣습니다." },
           "image": { "$ref": "#/$defs/optionalLine", "description": "명세 파일 기준 상대 경로. PNG, JPEG, GIF, BMP. 가운데 정렬." },
           "image_width_mm": { "type": ["number", "null"], "minimum": 1, "maximum": 170, "description": "이 문항 그림의 폭(layout.pic_width_mm 대신)." },
+          "choice_images": { "type": "array", "minItems": 2, "maxItems": 5, "items": { "$ref": "#/$defs/line" }, "description": "객관식만. 선지마다 그림 한 장(그래프·사진 고르기). choices를 함께 쓰면 번호 옆 글이 되고 수가 같아야 합니다." },
           "choices_layout": { "enum": ["auto", "inline", "grid", "list"], "default": "list", "description": "auto: 한 줄 → 3열(4개면 2열) 표 → 줄마다 순서로 고릅니다." },
           "bogi": { "type": "array", "items": { "$ref": "#/$defs/line" }, "description": "<보 기> 상자에 넣을 줄." },
           "choices": { "type": "array", "minItems": 2, "maxItems": 5, "uniqueItems": true, "items": { "$ref": "#/$defs/line" }, "description": "객관식만. ①~⑤를 직접 쓰지 않습니다." },
@@ -81,7 +84,8 @@
             "description": "단답형·서술형의 하위 물음. 물음마다 따로 묶여 단을 넘어갈 수 있습니다."
           },
           "space_mm": { "type": "number", "minimum": 0, "maximum": 250, "description": "문항 아래 풀이 칸(문단 아래 간격). 단 끝에서는 잘립니다." },
-          "explanation": { "$ref": "#/$defs/optionalText", "description": "별도 정답지에만 표시합니다." }
+          "explanation": { "$ref": "#/$defs/optionalText", "description": "별도 정답지에만 표시합니다. 수능형 정답지에서는 $…$가 수식이 됩니다." },
+          "wrong": { "type": "array", "items": { "$ref": "#/$defs/line" }, "description": "오답 풀이. 선지마다 한 줄(예: ① …). 정답지에만 표시합니다." }
         }
       }
     }
