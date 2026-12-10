@@ -5,15 +5,20 @@
 //! 필요한 글자·문단·테두리 모양은 틀의 것을 복제해 header.xml에 새로 더한다(기존 번호는 건드리지 않음).
 
 use anyhow::{Context, Result, bail};
-use hwpx_common::{pkg::Hwpx, xml};
+use hwpx_common::compose::{Piece, split_math};
+use hwpx_common::equation::{self, EqSize};
+use hwpx_common::{latex, pkg::Hwpx, render, xml};
 use regex::Regex;
 use serde::Deserialize;
+use std::cell::Cell;
+use std::collections::HashMap;
 
 use crate::model;
 
 const CIRCLED: [&str; 5] = ["①", "②", "③", "④", "⑤"];
-/// 정답 상자 한 줄에 넣는 문항 수
+/// 정답 상자 한 줄에 넣는 문항 수. 글로 쓴 답(단답형)이 있으면 칸을 넓혀 절반만 넣는다.
 const PER_ROW: usize = 10;
+const PER_ROW_TEXT: usize = 5;
 /// 정답 상자 행 높이(HWPUNIT, 약 6.7mm)
 const ROW_H: i64 = 1900;
 
@@ -26,11 +31,41 @@ pub struct AnswerKey {
     pub items: Vec<Item>,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+pub enum AnswerValue {
+    Choice(u8),
+    Text(String),
+}
+
+/// 글 폭 어림(전각 10, 반각 6)
+fn width(t: &str) -> usize {
+    t.chars().filter(|&c| c != '$').map(|c| if c.is_ascii() { 6 } else { 10 }).sum()
+}
+
+impl AnswerValue {
+    fn full(&self) -> String {
+        match self {
+            Self::Choice(n) => CIRCLED[*n as usize - 1].to_string(),
+            Self::Text(t) => t.lines().map(str::trim).collect::<Vec<_>>().join(" "),
+        }
+    }
+
+    /// 정답 상자 칸에 들어갈 글. 칸에 안 들어가는 답(한글 네 글자 폭 넘음, 명령이 든 수식)은 풀이에서 보게 한다.
+    fn short(&self) -> String {
+        match self {
+            Self::Text(t) if t.contains(['\n', '\\']) || width(t) > 40 => "풀이".into(),
+            _ => self.full(),
+        }
+    }
+}
+
 #[derive(Debug, Deserialize)]
 pub struct Item {
-    /// 정답 번호(1~5)
-    pub answer: u8,
-    /// 정답 풀이
+    /// 객관식은 정답 번호(1~5), 단답형·서술형은 답(글)
+    pub answer: AnswerValue,
+    /// 정답 풀이. `$…$`는 LaTeX 수식, 여러 줄이면 줄마다 한 문단.
+    #[serde(default)]
     pub why: String,
     /// 오답 풀이(선지마다 한 줄, 예: "① …")
     #[serde(default)]
@@ -54,12 +89,56 @@ struct Styles {
     bold_char: String,
     cell_fill: String,
     head_fill: String,
+    math: Math,
 }
 
-pub fn build(pkg: &mut Hwpx, key: &AnswerKey) -> Result<Report> {
+/// 풀이 속 수식의 크기와 개체 번호
+#[derive(Default)]
+struct Math {
+    unit: u32,
+    sizes: HashMap<String, EqSize>,
+    next: Cell<u64>,
+}
+
+/// 풀이 전체의 수식 크기를 잰다. 한글을 쓰지 않으면 어림한다.
+fn measure(key: &AnswerKey, unit: u32, hancom: bool) -> Result<HashMap<String, EqSize>> {
+    let mut sources: Vec<String> = Vec::new();
     for (i, it) in key.items.iter().enumerate() {
-        if !(1..=5).contains(&it.answer) {
-            bail!("{}번 정답 {}: 1~5 사이여야 합니다.", i + 1, it.answer);
+        let answer = it.answer.full();
+        for line in std::iter::once(answer.as_str()).chain(it.why.lines()).chain(it.wrong.iter().map(String::as_str)) {
+            if line.replace("\\$", "").matches('$').count() % 2 != 0 {
+                bail!("{}번 풀이: 수식은 한 줄 안에서 $…$로 닫아 주세요.", i + 1);
+            }
+            for piece in split_math(line) {
+                if let Piece::Math(m) = piece
+                    && !sources.contains(&m)
+                {
+                    let unknown = latex::to_hancom(&m).unknown;
+                    if !unknown.is_empty() {
+                        bail!("{}번 풀이: 모르는 LaTeX 명령 {}", i + 1, unknown.join(", "));
+                    }
+                    sources.push(m);
+                }
+            }
+        }
+    }
+    let scripts: Vec<String> = sources.iter().map(|m| latex::to_hancom(m).script).collect();
+    let sizes = if hancom && !scripts.is_empty() {
+        render::hancom_measure_equations(&scripts, unit, crate::HANCOM_TIMEOUT)
+            .context("한글로 풀이 수식 크기를 재지 못했습니다.")?
+    } else {
+        scripts.iter().map(|s| equation::estimate(s, unit)).collect()
+    };
+    Ok(sources.into_iter().zip(sizes).collect())
+}
+
+/// `hancom`이면 풀이 수식의 크기를 한글로 잰다.
+pub fn build(pkg: &mut Hwpx, key: &AnswerKey, hancom: bool) -> Result<Report> {
+    for (i, it) in key.items.iter().enumerate() {
+        if let AnswerValue::Choice(n) = it.answer
+            && !(1..=5).contains(&n)
+        {
+            bail!("{}번 정답 {n}: 1~5 사이여야 합니다.", i + 1);
         }
     }
     let sec_name = "Contents/section0.xml";
@@ -83,8 +162,10 @@ pub fn build(pkg: &mut Hwpx, key: &AnswerKey) -> Result<Report> {
 
     let (fs, fe) = paras[blocks[0].0];
     let first_block = &sec[fs..fe][blocks[0].1.0..blocks[0].1.1];
-    let st = make_styles(&mut header, first_block)?;
-    let answers: Vec<u8> = key.items.iter().map(|i| i.answer).collect();
+    let mut st = make_styles(&mut header, first_block)?;
+    let unit = char_heights(&header).get(&st.text_char).copied().filter(|&h| h > 0).unwrap_or(1000) as u32;
+    st.math = Math { unit, sizes: measure(key, unit, hancom)?, next: Cell::new(1_998_000_000) };
+    let answers: Vec<String> = key.items.iter().map(|i| i.answer.short()).collect();
     let box_xml = answer_table(&answers, layout.col_w, &st);
 
     let mut rep = Report { questions: key.items.len(), ..Default::default() };
@@ -228,31 +309,43 @@ fn clear_text(s: &str) -> String {
     Regex::new(r"(?s)<hp:t(?:\s[^>]*)?>.*?</hp:t>").unwrap().replace_all(s, "<hp:t/>").into_owned()
 }
 
-fn para(pp: &str, runs: &[(&str, &str)]) -> String {
-    let body: String = runs
-        .iter()
-        .map(|(c, t)| format!("<hp:run charPrIDRef=\"{c}\"><hp:t>{}</hp:t></hp:run>", xml::escape(t)))
-        .collect();
+fn para(pp: &str, runs: &[(&str, &str)], math: &Math) -> String {
+    let mut body = String::new();
+    for (c, t) in runs {
+        body.push_str(&format!("<hp:run charPrIDRef=\"{c}\">"));
+        for piece in split_math(t) {
+            match piece {
+                Piece::Text(t) => body.push_str(&format!("<hp:t>{}</hp:t>", xml::escape(&t))),
+                Piece::Math(m) => {
+                    let script = latex::to_hancom(&m).script;
+                    let size = math.sizes.get(&m).copied().unwrap_or_else(|| equation::estimate(&script, math.unit));
+                    let id = math.next.get() + 1;
+                    math.next.set(id);
+                    body.push_str(&equation::xml(id, id, &script, math.unit, size, equation::DEFAULT_FONT));
+                    body.push_str("<hp:t/>");
+                }
+            }
+        }
+        body.push_str("</hp:run>");
+    }
     format!(r#"<hp:p id="0" paraPrIDRef="{pp}" styleIDRef="0" pageBreak="0" columnBreak="0" merged="0">{body}</hp:p>"#)
 }
 
 /// 문항 블록 표의 겉(크기·여백)은 두고 안의 문단을 풀이로 바꾼다. 높이는 최솟값으로 두어 한글이 늘린다.
 fn explain_block(block: &str, n: usize, item: &Item, st: &Styles) -> String {
-    let mut inner = vec![
-        para(
-            &st.stem_para,
-            &[
-                (&st.num_char, &format!("{n}.")),
-                (&st.bold_char, &format!(" 정답 {}", CIRCLED[item.answer as usize - 1])),
-            ],
-        ),
-        para(&st.body_para, &[(&st.text_char, &item.why)]),
-    ];
+    let mut inner = vec![para(
+        &st.stem_para,
+        &[(&st.num_char, &format!("{n}.")), (&st.bold_char, &format!(" 정답 {}", item.answer.full()))],
+        &st.math,
+    )];
+    for line in item.why.lines().filter(|l| !l.trim().is_empty()) {
+        inner.push(para(&st.body_para, &[(&st.text_char, line.trim())], &st.math));
+    }
     for (k, w) in item.wrong.iter().enumerate() {
         inner.push(if k == 0 {
-            para(&st.body_para, &[(&st.bold_char, "[오답] "), (&st.text_char, w)])
+            para(&st.body_para, &[(&st.bold_char, "[오답] "), (&st.text_char, w)], &st.math)
         } else {
-            para(&st.body_para, &[(&st.text_char, w)])
+            para(&st.body_para, &[(&st.text_char, w)], &st.math)
         });
     }
     let open_end = block.find("<hp:subList").and_then(|s| block[s..].find('>').map(|g| s + g + 1)).unwrap_or(0);
@@ -269,30 +362,31 @@ fn explain_block(block: &str, n: usize, item: &Item, st: &Styles) -> String {
 }
 
 /// 단 너비 정답 상자: 10문항씩 "문항" 줄과 "정답" 줄.
-fn answer_table(answers: &[u8], col_w: i64, st: &Styles) -> String {
+fn answer_table(answers: &[String], col_w: i64, st: &Styles) -> String {
+    let per_row = if answers.iter().all(|a| CIRCLED.contains(&a.as_str())) { PER_ROW } else { PER_ROW_TEXT };
     let first_w = col_w * 127 / 1000;
-    let cw = (col_w - first_w) / PER_ROW as i64;
-    let last_w = col_w - first_w - cw * (PER_ROW as i64 - 1);
+    let cw = (col_w - first_w) / per_row as i64;
+    let last_w = col_w - first_w - cw * (per_row as i64 - 1);
     let mut rows: Vec<(&str, Vec<String>, bool)> = Vec::new();
-    for chunk in (1..=answers.len()).collect::<Vec<_>>().chunks(PER_ROW) {
+    for chunk in (1..=answers.len()).collect::<Vec<_>>().chunks(per_row) {
         rows.push(("문항", chunk.iter().map(|n| n.to_string()).collect(), true));
-        rows.push(("정답", chunk.iter().map(|&n| CIRCLED[answers[n - 1] as usize - 1].to_string()).collect(), false));
+        rows.push(("정답", chunk.iter().map(|&n| answers[n - 1].clone()).collect(), false));
     }
     let mut trs = String::new();
     for (r, (label, cells, head)) in rows.iter().enumerate() {
         trs.push_str("<hp:tr>");
-        for c in 0..=PER_ROW {
+        for c in 0..=per_row {
             let (text, w, fill, ch) = if c == 0 {
                 (label.to_string(), first_w, &st.head_fill, &st.bold_char)
             } else {
-                let w = if c == PER_ROW { last_w } else { cw };
+                let w = if c == per_row { last_w } else { cw };
                 let fill = if *head { &st.head_fill } else { &st.cell_fill };
                 let ch = if *head { &st.bold_char } else { &st.text_char };
                 (cells.get(c - 1).cloned().unwrap_or_default(), w, fill, ch)
             };
             trs.push_str(&format!(
                 r#"<hp:tc name="" header="0" hasMargin="0" protect="0" editable="0" dirty="0" borderFillIDRef="{fill}"><hp:subList id="" textDirection="HORIZONTAL" lineWrap="BREAK" vertAlign="CENTER" linkListIDRef="0" linkListNextIDRef="0" textWidth="0" textHeight="0" hasTextRef="0" hasNumRef="0">{p}</hp:subList><hp:cellAddr colAddr="{c}" rowAddr="{r}"/><hp:cellSpan colSpan="1" rowSpan="1"/><hp:cellSz width="{w}" height="{ROW_H}"/><hp:cellMargin left="141" right="141" top="141" bottom="141"/></hp:tc>"#,
-                p = para(&st.center_para, &[(ch, &text)]),
+                p = para(&st.center_para, &[(ch, &text)], &st.math),
             ));
         }
         trs.push_str("</hp:tr>");
@@ -300,7 +394,7 @@ fn answer_table(answers: &[u8], col_w: i64, st: &Styles) -> String {
     format!(
         r#"<hp:tbl id="1999000001" zOrder="90" numberingType="NONE" textWrap="TOP_AND_BOTTOM" textFlow="BOTH_SIDES" lock="0" dropcapstyle="None" pageBreak="NONE" repeatHeader="0" rowCnt="{rc}" colCnt="{cc}" cellSpacing="0" borderFillIDRef="{bf}" noAdjust="0"><hp:sz width="{col_w}" widthRelTo="ABSOLUTE" height="{h}" heightRelTo="ABSOLUTE" protect="0"/><hp:pos treatAsChar="1" affectLSpacing="0" flowWithText="1" allowOverlap="0" holdAnchorAndSO="0" vertRelTo="PARA" horzRelTo="COLUMN" vertAlign="TOP" horzAlign="LEFT" vertOffset="0" horzOffset="0"/><hp:outMargin left="0" right="0" top="0" bottom="1134"/><hp:inMargin left="141" right="141" top="141" bottom="141"/>{trs}</hp:tbl>"#,
         rc = rows.len(),
-        cc = PER_ROW + 1,
+        cc = per_row + 1,
         bf = st.cell_fill,
         h = ROW_H * rows.len() as i64,
     )
@@ -344,7 +438,17 @@ fn make_styles(header: &mut String, first_block: &str) -> Result<Styles> {
 
     let cell_fill = add_item(header, "hh:borderFills", "hh:borderFill", |id| border_fill(id, "#FFFFFF"))?;
     let head_fill = add_item(header, "hh:borderFills", "hh:borderFill", |id| border_fill(id, "#E8E8E8"))?;
-    Ok(Styles { stem_para, body_para, center_para, num_char, text_char, bold_char, cell_fill, head_fill })
+    Ok(Styles {
+        stem_para,
+        body_para,
+        center_para,
+        num_char,
+        text_char,
+        bold_char,
+        cell_fill,
+        head_fill,
+        math: Math::default(),
+    })
 }
 
 /// 얇은 실선 네 변 + 채우기. 흰 칸은 단 사이 구분선이 정답 상자를 지나가지 않게 가린다.
@@ -437,8 +541,9 @@ mod tests {
             bold_char: "6".into(),
             cell_fill: "7".into(),
             head_fill: "8".into(),
+            math: Math::default(),
         };
-        let t = answer_table(&[2; 13], 32740, &st);
+        let t = answer_table(&vec!["②".to_string(); 13], 32740, &st);
         assert!(t.contains(r#"rowCnt="4""#));
         assert!(t.contains("13"));
         assert_eq!(t.matches("<hp:tc ").count(), 4 * 11);

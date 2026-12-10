@@ -488,7 +488,7 @@ fn run() -> Result<i32> {
             let parsed: answer::AnswerKey = serde_json::from_str(text.trim_start_matches('\u{feff}'))
                 .map_err(|e| anyhow::anyhow!("정답 JSON을 읽지 못함({}): {e}", key.display()))?;
             let mut pkg = pkg::Hwpx::open(&exam)?;
-            let rep = answer::build(&mut pkg, &parsed)?;
+            let rep = answer::build(&mut pkg, &parsed, hancom || pdf.is_some())?;
             pkg.save(&out)?;
             println!("저장: {} (문항 {}개, 쓰지 않는 그림 {}개 뺌)", out.display(), rep.questions, rep.images_removed);
             if !rep.title_found {

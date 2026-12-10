@@ -8,6 +8,8 @@ use hwpx_common::pkg::Entry;
 
 #[path = "build_image.rs"]
 mod build_image;
+#[path = "suneung.rs"]
+mod suneung;
 use anyhow::{Context, Result, bail, ensure};
 use build_image::Picture;
 use hwpx_common::compose::{Piece, split_math};
@@ -36,6 +38,8 @@ struct Header {
     top: Option<String>,
     period: Option<String>,
     subtitle: Option<String>,
+    /// 수능형: 마지막 문항 뒤 '확인 사항' 상자에 넣을 글
+    notice: Option<String>,
 }
 
 #[derive(Default, Deserialize, Clone, Copy, PartialEq, Debug)]
@@ -74,6 +78,9 @@ struct Question {
     source: Option<String>,
     image: Option<PathBuf>,
     image_width_mm: Option<f64>,
+    /// 선지마다 그림 한 장(그래프·사진 고르기). 선지 글은 생략할 수 있다.
+    #[serde(default)]
+    choice_images: Vec<PathBuf>,
     #[serde(default)]
     choices_layout: ChoicesLayout,
     #[serde(default)]
@@ -85,6 +92,9 @@ struct Question {
     parts: Vec<Part>,
     space_mm: Option<f64>,
     explanation: Option<String>,
+    /// 오답 풀이(선지마다 한 줄). 정답지에만 들어간다.
+    #[serde(default)]
+    wrong: Vec<String>,
 }
 
 #[derive(Default, Deserialize)]
@@ -97,9 +107,32 @@ enum ChoicesLayout {
     List,
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize, Clone, Copy, PartialEq, Debug)]
+#[serde(rename_all = "lowercase")]
+enum Style {
+    #[default]
+    Plain,
+    Suneung,
+}
+
+/// 명세에 쓴 값. 쓰지 않은 값은 양식마다 다른 기본값으로 채운다.
+#[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
+struct RawLayout {
+    style: Style,
+    pic_width_mm: Option<f64>,
+    gap_top_mm: Option<f64>,
+    gap_bottom_mm: Option<f64>,
+    columns: Option<u8>,
+    column_gap_mm: Option<f64>,
+    margin_mm: Option<f64>,
+    font_pt: Option<f64>,
+}
+
+#[derive(Deserialize)]
+#[serde(from = "RawLayout")]
 struct LayoutSpec {
+    style: Style,
     pic_width_mm: Option<f64>,
     gap_top_mm: f64,
     gap_bottom_mm: f64,
@@ -111,14 +144,23 @@ struct LayoutSpec {
 
 impl Default for LayoutSpec {
     fn default() -> Self {
+        RawLayout::default().into()
+    }
+}
+
+impl From<RawLayout> for LayoutSpec {
+    fn from(r: RawLayout) -> Self {
+        let suneung = r.style == Style::Suneung;
+        let pick = |v: Option<f64>, plain: f64, csat: f64| v.unwrap_or(if suneung { csat } else { plain });
         Self {
-            pic_width_mm: None,
-            gap_top_mm: 1.5,
-            gap_bottom_mm: 3.0,
-            columns: 1,
-            column_gap_mm: 8.0,
-            margin_mm: 20.0,
-            font_pt: 11.0,
+            style: r.style,
+            pic_width_mm: r.pic_width_mm.or(suneung.then_some(72.0)),
+            gap_top_mm: r.gap_top_mm.unwrap_or(1.5),
+            gap_bottom_mm: pick(r.gap_bottom_mm, 3.0, 6.0),
+            columns: r.columns.unwrap_or(if suneung { 2 } else { 1 }),
+            column_gap_mm: r.column_gap_mm.unwrap_or(8.0),
+            margin_mm: pick(r.margin_mm, 20.0, 14.0),
+            font_pt: pick(r.font_pt, 11.0, 10.0),
         }
     }
 }
@@ -136,6 +178,10 @@ impl LayoutSpec {
 impl Question {
     fn pic_width(&self, layout: &LayoutSpec) -> i64 {
         self.image_width_mm.map(|w| mm(w.min(170.0))).unwrap_or_else(|| layout.pic_width())
+    }
+
+    fn choice_count(&self) -> usize {
+        self.choices.len().max(self.choice_images.len())
     }
 
     /// 학생용 문서에 들어가는 글(수식 포함)
@@ -218,6 +264,9 @@ fn parse(text: &str) -> Result<Spec, Vec<SpecError>> {
             error(format!("layout.{path}"), message);
         }
     }
+    if spec.header.notice.is_some() && l.style != Style::Suneung {
+        error("header.notice".into(), "확인 사항 상자는 layout.style이 suneung일 때만 씁니다.");
+    }
     if !(1..=2).contains(&l.columns) {
         error("layout.columns".into(), "단 수는 1 또는 2입니다.");
     }
@@ -227,6 +276,7 @@ fn parse(text: &str) -> Result<Spec, Vec<SpecError>> {
         ("top", &spec.header.top),
         ("period", &spec.header.period),
         ("subtitle", &spec.header.subtitle),
+        ("notice", &spec.header.notice),
     ] {
         if let Some(v) = value {
             text_fields.push((format!("header.{key}"), v, false));
@@ -263,10 +313,13 @@ fn parse(text: &str) -> Result<Spec, Vec<SpecError>> {
         }
         match (q.kind, &q.answer) {
             (Kind::Choice, Answer::Choice(n)) => {
-                if !(2..=CHOICES.len()).contains(&q.choices.len()) {
+                if !(2..=CHOICES.len()).contains(&q.choice_count()) {
                     error(format!("{path}.choices"), "선지는 2~5개여야 합니다.");
                 }
-                if !(1..=q.choices.len()).contains(n) {
+                if !q.choices.is_empty() && !q.choice_images.is_empty() && q.choices.len() != q.choice_images.len() {
+                    error(format!("{path}.choice_images"), "선지 글과 선지 그림의 수가 같아야 합니다.");
+                }
+                if !(1..=q.choice_count()).contains(n) {
                     error(format!("{path}.answer"), "정답은 첫 선지를 1로 세는 선지 번호여야 합니다.");
                 }
                 if !q.parts.is_empty() {
@@ -281,7 +334,7 @@ fn parse(text: &str) -> Result<Spec, Vec<SpecError>> {
             }
             (_, Answer::Text(t)) => text_fields.push((format!("{path}.answer"), t, true)),
         }
-        if q.kind != Kind::Choice && !q.choices.is_empty() {
+        if q.kind != Kind::Choice && q.choice_count() > 0 {
             error(format!("{path}.choices"), "단답형·서술형에는 선지를 쓰지 않습니다.");
         }
         for (j, c) in q.choices.iter().enumerate() {
@@ -294,6 +347,9 @@ fn parse(text: &str) -> Result<Spec, Vec<SpecError>> {
             }
             text_fields.push((field, c, false));
         }
+        for (j, v) in q.wrong.iter().enumerate() {
+            text_fields.push((format!("{path}.wrong[{j}]"), v, false));
+        }
         for (j, v) in q.bogi.iter().enumerate() {
             text_fields.push((format!("{path}.bogi[{j}]"), v, false));
         }
@@ -305,7 +361,9 @@ fn parse(text: &str) -> Result<Spec, Vec<SpecError>> {
         }
     }
     for (path, value, multiline) in text_fields {
-        let key_only = path.ends_with(".explanation") || path.ends_with(".answer");
+        let key_only = path.ends_with(".explanation") || path.ends_with(".answer") || path.contains(".wrong[");
+        // 수능형은 정답지도 한글 문서로 만들므로 풀이의 수식까지 확인한다
+        let typeset = !key_only || spec.layout.style == Style::Suneung;
         if value.trim().is_empty() {
             error(path, "빈 문자열은 쓸 수 없습니다. 선택 항목은 생략하세요.");
         } else if !multiline && value.contains(['\n', '\r']) {
@@ -320,7 +378,7 @@ fn parse(text: &str) -> Result<Spec, Vec<SpecError>> {
             })
         {
             error(path, "강조할 글자를 한 줄 안에서 **…**로 감싸 주세요.");
-        } else if !key_only && let Some(message) = math_problem(value) {
+        } else if typeset && let Some(message) = math_problem(value) {
             error(path, &message);
         }
     }
@@ -371,6 +429,7 @@ struct Styles {
     stem: usize,
     stem_para: usize,
     plain: usize,
+    suneung: Option<suneung::Shapes>,
 }
 
 /// 틀 문서에서 가져온 바탕: 문항 앞(구역 정의·제목·머리말)과 뒤(확인 사항 등)
@@ -588,6 +647,7 @@ fn template_frame(mut pkg: Hwpx, replace: &[Replace], spaces: &[i64]) -> Result<
         stem: stem_id,
         stem_para: n(&para_id),
         plain: n(&plain),
+        suneung: None,
     };
     Ok(Frame { pkg, styles, head, tail, layout, unit, next_id, findings, column_ctrl })
 }
@@ -612,7 +672,7 @@ fn template(layout: &LayoutSpec, spaces: &[i64]) -> Result<(Hwpx, Styles)> {
     let bold = rhwp::model::style::CharShape { bold: true, ..normal.clone() };
     let emphasis = rhwp::model::style::CharShape { underline_type: UnderlineType::Bottom, ..bold.clone() };
     let title = rhwp::model::style::CharShape { base_size: 2200, ..bold.clone() };
-    doc_info.char_shapes.extend([normal, bold, emphasis, title]);
+    doc_info.char_shapes.extend([normal.clone(), bold, emphasis, title]);
     let center = doc_info.para_shapes.len();
     let centered = rhwp::model::style::ParaShape { alignment: Alignment::Center, ..doc_info.para_shapes[0].clone() };
     let student = rhwp::model::style::ParaShape { spacing_before: 700, spacing_after: 2800, ..centered.clone() };
@@ -626,6 +686,7 @@ fn template(layout: &LayoutSpec, spaces: &[i64]) -> Result<(Hwpx, Styles)> {
             doc_info.para_shapes.push(rhwp::model::style::ParaShape { spacing_after, ..plain.clone() });
         }
     }
+    let suneung = (layout.style == Style::Suneung).then(|| suneung::prepare(doc, &normal));
     let styles = Styles {
         base,
         bold: base + 1,
@@ -634,10 +695,11 @@ fn template(layout: &LayoutSpec, spaces: &[i64]) -> Result<(Hwpx, Styles)> {
         center,
         student: center + 1,
         space,
-        number: base + 1,
-        stem: base + 1,
+        number: suneung.as_ref().map_or(base + 1, |s| s.number),
+        stem: if suneung.is_some() { base } else { base + 1 },
         stem_para: 0,
         plain: 0,
+        suneung,
     };
     let bytes = rhwp::serializer::hwpx::serialize_hwpx(doc)
         .map_err(|e| anyhow::anyhow!("내장 빈 문서를 HWPX로 만들지 못함: {e:?}"))?;
@@ -798,6 +860,7 @@ fn answer_spaces(spec: &Spec) -> Vec<i64> {
 fn generate(
     spec: &Spec,
     mut pictures: Vec<Option<Picture>>,
+    mut choice_pictures: Vec<Vec<Picture>>,
     eqs: &HashMap<String, EqSize>,
     frame: Option<Frame>,
 ) -> Result<(Hwpx, Vec<check::Finding>)> {
@@ -827,6 +890,16 @@ fn generate(
     let mut header = pkg.text(HEADER)?;
     let border = fix::borderless_fill(&mut header);
     let solid = solid_fill(&mut header);
+    let rule = match &s.suneung {
+        Some(_) => {
+            // 낱말 중간에서 줄이 갈리지 않게 한다. 한글 2022는 이름과 달리 BREAK_WORD일 때 어절 단위로 줄을 나눈다.
+            header = header.replace(r#"breakNonLatinWord="KEEP_WORD""#, r#"breakNonLatinWord="BREAK_WORD""#);
+            crate::answer::add_item(&mut header, "hh:borderFills", "hh:borderFill", |id| {
+                suneung::border(id, [None, None, None, Some("0.4")])
+            })?
+        }
+        None => String::new(),
+    };
     pkg.set_text(HEADER, header);
     let col_gap = mm(spec.layout.column_gap_mm);
     if two {
@@ -835,7 +908,28 @@ fn generate(
         layout.col_w = (layout.page_w - 2 * mm(spec.layout.margin_mm) - col_gap) / 2;
     }
     let mut ink = Ink { s: &s, eqs, unit, next: next_id };
-    if !custom {
+    if let Some(shapes) = &s.suneung {
+        let h = &spec.header;
+        let (start, _) = *xml::top_level_paras(&sec).first().context("내장 문서에 구역 정의 문단이 없습니다.")?;
+        let heading = suneung::Heading {
+            shapes,
+            center: s.center,
+            plain: s.plain,
+            none: &border,
+            solid: &solid,
+            rule: &rule,
+            top: h.top.as_deref(),
+            title: h.title.as_deref().unwrap_or("학습 확인 문제"),
+            subtitle: h.subtitle.as_deref(),
+            period: h.period.as_deref(),
+            width: layout.page_w - 2 * mm(spec.layout.margin_mm),
+            next_id: ink.next,
+        };
+        let (first, next) = heading.apply(&sec[start..], spec.layout.columns, col_gap, s.base);
+        sec.truncate(start);
+        sec.push_str(&first);
+        ink.next = next;
+    } else if !custom {
         let h = &spec.header;
         let top = [h.top.as_deref(), h.period.as_deref()].into_iter().flatten().collect::<Vec<_>>().join("   |   ");
         if !top.is_empty() {
@@ -853,7 +947,7 @@ fn generate(
         ));
     }
     // 2단: 첫 문항 문단 머리에 새 단 정의를 둔다(제목은 1단으로 남는다).
-    let mut column_ctrl = two
+    let mut column_ctrl = (two && s.suneung.is_none())
         .then(|| {
             format!(
                 r##"<hp:ctrl><hp:colPr id="" type="NEWSPAPER" layout="LEFT" colCount="2" sameSz="1" sameGap="{col_gap}"><hp:colLine type="SOLID" width="0.12 mm" color="#000000"/></hp:colPr></hp:ctrl>"##
@@ -909,7 +1003,7 @@ fn generate(
         }
         let stem = format!("{number}. {}", q.stem.trim());
         height += lines_in(&stem, col_w) * line_h;
-        if custom {
+        if custom || s.suneung.is_some() {
             let mut p = ink.para(q.stem.trim(), s.stem_para, s.stem);
             let pos = p.find('>').unwrap() + 1;
             p.insert_str(pos, &ink.runs(&format!("{number}. "), s.number, s.emphasis));
@@ -964,7 +1058,44 @@ fn generate(
             inner.push_str(&x);
             height += h;
         }
-        if !q.choices.is_empty() {
+        let art = choice_pictures.get_mut(i).map(std::mem::take).unwrap_or_default();
+        if !art.is_empty() {
+            // 그림 선지: 번호(와 선지 글) 아래에 그림. 4개까지는 2열, 5개는 3열.
+            let per_row = if art.len() == 5 { 3 } else { 2 };
+            let cell_w = col_w / per_row as i64;
+            let room = cell_w - mm(3.0);
+            let mut cells = Vec::new();
+            let mut row_h = 0;
+            for (j, picture) in art.into_iter().enumerate() {
+                // 세로로 긴 그림이 쪽을 넘기지 않게 높이를 45mm 안으로 맞춘다
+                let width = (room * mm(45.0) / picture.height(room).max(1)).min(room);
+                let label = match q.choices.get(j) {
+                    Some(text) => format!("{} {}", CHOICES[j], text.trim()),
+                    None => CHOICES[j].to_string(),
+                };
+                let item = format!("examImage{number}c{}", j + 1);
+                let name = format!("BinData/{item}.{}", picture.ext);
+                let id = ink.id();
+                let mut cell = ink.para(&label, s.plain, s.base);
+                cell.push_str(&picture.paragraph(id, &item, s.plain, s.base, width));
+                row_h = row_h.max(picture.height(width) + (lines_in(&label, cell_w) + 1) * line_h);
+                write!(
+                    manifest,
+                    r#"<opf:item id="{item}" href="{name}" media-type="{}" isEmbeded="1"/>"#,
+                    picture.media
+                )?;
+                pkg.entries.push(Entry { name, data: picture.data, stored: true });
+                cells.push(cell);
+            }
+            let mut rows: Vec<Vec<String>> = cells.chunks(per_row).map(<[String]>::to_vec).collect();
+            for row in &mut rows {
+                while row.len() < per_row {
+                    row.push(ink.para(" ", s.plain, s.base));
+                }
+            }
+            height += (row_h + mm(2.0)) * rows.len() as i64;
+            inner.push_str(&ink.table(0, &rows, &vec![cell_w; per_row], &border, (0, mm(1.0)), (0, 0), line_h));
+        } else if !q.choices.is_empty() {
             let choices: Vec<_> =
                 CHOICES.iter().zip(&q.choices).map(|(c, text)| format!("{c} {}", text.trim())).collect();
             let inline = choices.join("    ");
@@ -1036,6 +1167,14 @@ fn generate(
             emit(&mut sec, &para, (0, gap_bottom), space, id);
         }
     }
+    if let Some(notice) = &spec.header.notice {
+        let body = format!(
+            "{}{}",
+            ink.para("※ 확인 사항", s.plain, s.bold),
+            ink.para(&format!("○ {}", notice.trim()), s.plain, s.base)
+        );
+        sec.push_str(&ink.table(0, &[vec![body]], &[col_w], &solid, box_pad, box_margin, line_h));
+    }
     sec.push_str(&tail);
     pkg.set_text(SECTION, sec);
     if !manifest.is_empty() {
@@ -1056,15 +1195,50 @@ fn answer_key(spec: &Spec) -> String {
     for (i, q) in spec.questions.iter().enumerate() {
         match &q.answer {
             Answer::Choice(n) => {
-                writeln!(key, "{}. {} {}", i + 1, CHOICES[n - 1], q.choices[n - 1].trim()).unwrap();
+                let text = q.choices.get(n - 1).map(|c| format!(" {}", c.trim())).unwrap_or_default();
+                writeln!(key, "{}. {}{text}", i + 1, CHOICES[n - 1]).unwrap();
             }
             Answer::Text(t) => writeln!(key, "{}. {}", i + 1, t.trim().replace('\n', "\n   ")).unwrap(),
         }
         if let Some(explanation) = &q.explanation {
             writeln!(key, "\n   {}\n", explanation.trim().replace('\n', "\n   ")).unwrap();
         }
+        for line in &q.wrong {
+            writeln!(key, "   - {}", line.trim()).unwrap();
+        }
     }
     key
+}
+
+/// 수능형 시험지와 같은 제목부·머리말을 쓰는 정답지 문서. 정답 상자 아래에 문항별 풀이가 이어진다.
+fn answer_sheet(spec: &Spec, hancom: bool) -> Result<Hwpx> {
+    use crate::answer::{AnswerKey, AnswerValue, Item};
+    let items = spec
+        .questions
+        .iter()
+        .map(|q| Item {
+            answer: match &q.answer {
+                Answer::Choice(n) => AnswerValue::Choice(*n as u8),
+                Answer::Text(t) => AnswerValue::Text(t.trim().to_string()),
+            },
+            why: q.explanation.as_deref().unwrap_or_default().trim().to_string(),
+            wrong: q.wrong.clone(),
+        })
+        .collect();
+    // 문항마다 빈 블록 하나씩만 둔 시험지를 틀로 쓴다(그림·하위 물음·풀이 칸 없이)
+    let l = &spec.layout;
+    let h = &spec.header;
+    let shell: Spec = serde_json::from_value(json!({
+        "layout": {
+            "style": "suneung", "columns": l.columns, "column_gap_mm": l.column_gap_mm,
+            "margin_mm": l.margin_mm, "font_pt": l.font_pt
+        },
+        "header": {"title": h.title, "top": h.top, "period": h.period, "subtitle": h.subtitle},
+        "questions": vec![json!({"type": "short", "stem": "풀이", "answer": "-"}); spec.questions.len()]
+    }))?;
+    let (mut pkg, _) = generate(&shell, vec![], vec![], &HashMap::new(), None)?;
+    crate::answer::build(&mut pkg, &AnswerKey { title_suffix: None, items }, hancom)?;
+    Ok(pkg)
 }
 
 fn sidecar(out: &Path, suffix: &str) -> PathBuf {
@@ -1095,8 +1269,9 @@ pub fn run(input: &Path, output: &Path, template_path: Option<&Path>, hancom: bo
     };
     ensure!(output.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("hwpx")), "-o는 .hwpx 파일이어야 합니다.");
     let key = sidecar(output, "_정답.md");
+    let sheet = (spec.layout.style == Style::Suneung && template_path.is_none()).then(|| sidecar(output, "_정답.hwpx"));
     let pdf = hancom.then(|| sidecar(output, "_미리보기.pdf"));
-    for p in [Some(output), Some(key.as_path()), pdf.as_deref()].into_iter().flatten() {
+    for p in [Some(output), Some(key.as_path()), sheet.as_deref(), pdf.as_deref()].into_iter().flatten() {
         match p.symlink_metadata() {
             Ok(_) => bail!("기존 파일을 덮어쓸 수 없습니다: {}", p.display()),
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
@@ -1108,34 +1283,26 @@ pub fn run(input: &Path, output: &Path, template_path: Option<&Path>, hancom: bo
     }
     let base = input.parent().unwrap_or_else(|| Path::new("."));
     let mut asset_errors = Vec::new();
-    let pictures = spec
-        .questions
-        .iter()
-        .enumerate()
-        .map(|(i, q)| {
-            let path = q.image.as_deref()?;
-            if path.as_os_str().is_empty()
-                || path.has_root()
-                || matches!(path.components().next(), Some(std::path::Component::Prefix(_)))
-            {
-                asset_errors.push(SpecError {
-                    path: format!("questions[{i}].image"),
-                    message: "명세 파일 기준 상대 경로를 사용하세요.".into(),
-                });
-                return None;
-            }
-            match Picture::load(&base.join(path), q.pic_width(&spec.layout)) {
-                Ok(picture) => Some(picture),
-                Err(e) => {
-                    asset_errors.push(SpecError {
-                        path: format!("questions[{i}].image"),
-                        message: format!("{}: {e:#}", path.display()),
-                    });
-                    None
-                }
-            }
-        })
-        .collect();
+    let mut load = |path: &Path, field: String, width: i64| {
+        let relative = !path.as_os_str().is_empty()
+            && !path.has_root()
+            && !matches!(path.components().next(), Some(std::path::Component::Prefix(_)));
+        let picture = if relative {
+            Picture::load(&base.join(path), width).map_err(|e| format!("{}: {e:#}", path.display()))
+        } else {
+            Err("명세 파일 기준 상대 경로를 사용하세요.".to_string())
+        };
+        picture.map_err(|message| asset_errors.push(SpecError { path: field, message })).ok()
+    };
+    let mut pictures = Vec::new();
+    let mut choice_pictures: Vec<Vec<Picture>> = Vec::new();
+    for (i, q) in spec.questions.iter().enumerate() {
+        let path = format!("questions[{i}]");
+        pictures.push(q.image.as_deref().and_then(|p| load(p, format!("{path}.image"), q.pic_width(&spec.layout))));
+        let art = q.choice_images.iter().enumerate();
+        choice_pictures
+            .push(art.filter_map(|(j, p)| load(p, format!("{path}.choice_images[{j}]"), mm(85.0))).collect());
+    }
     if !asset_errors.is_empty() {
         if as_json {
             println!("{}", serde_json::to_string_pretty(&json!({"errors": asset_errors}))?);
@@ -1147,6 +1314,10 @@ pub fn run(input: &Path, output: &Path, template_path: Option<&Path>, hancom: bo
         return Ok(1);
     }
     ensure!(template_path.is_some() || spec.replace.is_empty(), "replace에는 --template이 필요합니다.");
+    ensure!(
+        template_path.is_none() || spec.layout.style == Style::Plain,
+        "--template을 쓰면 틀의 양식을 따르므로 layout.style을 함께 쓸 수 없습니다."
+    );
     let frame = template_path
         .map(|path| template_frame(Hwpx::open(path)?, &spec.replace, &answer_spaces(&spec)))
         .transpose()?;
@@ -1164,7 +1335,7 @@ pub fn run(input: &Path, output: &Path, template_path: Option<&Path>, hancom: bo
     } else {
         estimate_sizes(&spec, unit)
     };
-    let (pkg, mut findings) = generate(&spec, pictures, &eqs, frame)?;
+    let (pkg, mut findings) = generate(&spec, pictures, choice_pictures, &eqs, frame)?;
     let questions = spec.questions.len();
     let errors = findings.iter().filter(|f| f.level == "error").count();
     if errors > 0 {
@@ -1181,8 +1352,16 @@ pub fn run(input: &Path, output: &Path, template_path: Option<&Path>, hancom: bo
     let bytes = pkg.to_bytes()?;
     let pages_rhwp = render::rhwp_pages(&bytes, None)?;
     ensure!(pages_rhwp > 0, "rhwp에서 본문 쪽을 찾지 못했습니다.");
+    let sheet = match sheet {
+        Some(path) => Some((path, answer_sheet(&spec, hancom)?.to_bytes()?)),
+        None => None,
+    };
     save_new(output, &bytes)?;
     save_new(&key, answer_key(&spec).as_bytes())?;
+    if let Some((path, bytes)) = &sheet {
+        save_new(path, bytes)?;
+    }
+    let sheet = sheet.map(|(path, _)| path);
     let pages_hancom = if let Some(p) = &pdf {
         let n = render::hancom_pages(output, Some(p), crate::HANCOM_TIMEOUT).with_context(|| {
             format!("시험지와 정답은 저장했지만 한글 미리보기를 만들지 못했습니다: {}", output.display())
@@ -1207,7 +1386,7 @@ pub fn run(input: &Path, output: &Path, template_path: Option<&Path>, hancom: bo
         println!(
             "{}",
             serde_json::to_string_pretty(&json!({
-                "output": output, "answer_key": key, "pdf": pdf, "questions": questions,
+                "output": output, "answer_key": key, "answer_sheet": sheet, "pdf": pdf, "questions": questions,
                 "pages_rhwp": pages_rhwp, "pages_hancom": pages_hancom, "findings": findings, "errors": errors
             }))?
         );
@@ -1219,6 +1398,9 @@ pub fn run(input: &Path, output: &Path, template_path: Option<&Path>, hancom: bo
             pages_hancom.unwrap_or(pages_rhwp),
             key.display()
         );
+        if let Some(p) = sheet {
+            println!("정답지 {}", p.display());
+        }
         if let Some(p) = pdf {
             println!("미리보기 {}", p.display());
         }
@@ -1232,7 +1414,7 @@ mod tests {
     use super::*;
 
     fn build(spec: &Spec, pictures: Vec<Option<Picture>>) -> Result<(Hwpx, Vec<check::Finding>)> {
-        generate(spec, pictures, &estimate_sizes(spec, spec.layout.base_unit()), None)
+        generate(spec, pictures, vec![], &estimate_sizes(spec, spec.layout.base_unit()), None)
     }
 
     #[test]
@@ -1242,7 +1424,7 @@ mod tests {
         original.set_text("Preview/PrvText.txt", "Old question".into());
         let new = parse(r#"{"replace":[{"from":"Old heading","to":"New heading"}],"questions":[{"type":"short","stem":"New question","answer":"New answer"}]}"#).ok().unwrap();
         let frame = template_frame(original, &new.replace, &answer_spaces(&new))?;
-        let (pkg, findings) = generate(&new, vec![], &estimate_sizes(&new, frame.unit), Some(frame))?;
+        let (pkg, findings) = generate(&new, vec![], vec![], &estimate_sizes(&new, frame.unit), Some(frame))?;
         let xml = pkg.text(SECTION)?;
         assert!(xml.contains("New heading") && xml.contains("New question"));
         assert!(!xml.contains("Old question") && !xml.contains("New answer"));
@@ -1270,13 +1452,65 @@ mod tests {
         let new = parse(r#"{"questions":[{"stem":"새 문제","choices":["A","B"],"answer":2}]}"#).ok().unwrap();
         let frame = template_frame(original, &new.replace, &answer_spaces(&new))?;
         assert!(frame.column_ctrl.as_deref().is_some_and(|c| c.contains(r#"colCount="2""#)));
-        let (pkg, findings) = generate(&new, vec![], &estimate_sizes(&new, frame.unit), Some(frame))?;
+        let (pkg, findings) = generate(&new, vec![], vec![], &estimate_sizes(&new, frame.unit), Some(frame))?;
         let xml = pkg.text(SECTION)?;
         assert!(xml.contains("새 문제") && !xml.contains("옛 문제") && !xml.contains("옛 단답"));
         assert!(xml.contains(r#"colCount="2""#), "2단 정의가 빠짐");
         assert!(xml.contains("총 1문항") && !xml.contains("총 2문항"));
         assert!(!findings.iter().any(|f| f.level == "error"), "{findings:?}");
         Ok(())
+    }
+
+    #[test]
+    fn builds_suneung_style_with_picture_choices_and_answer_sheet() -> Result<()> {
+        let spec = parse(
+            &json!({
+                "header": {"top": "1학기 학습지", "title": "물리학 영역", "subtitle": "힘과 운동", "notice": "확인하시오."},
+                "layout": {"style": "suneung"},
+                "questions": [
+                    {"stem": "알맞은 그래프는?", "choice_images": ["a.png", "b.png"], "answer": 2,
+                     "explanation": "$v = at$이다.", "wrong": ["① 속도가 일정하다."]},
+                    {"type": "written", "stem": "구하시오.", "answer": "(1) $\\sqrt{2gh}$ (2) 풀이 참조",
+                     "parts": [{"text": "(1) 속력"}, {"text": "(2) 이유"}], "explanation": "첫 줄\n둘째 줄"}
+                ]
+            })
+            .to_string(),
+        )
+        .ok()
+        .unwrap();
+        assert_eq!((spec.layout.columns, spec.layout.font_pt), (2, 10.0));
+        let work = tempfile::tempdir()?;
+        let path = work.path().join("a.png");
+        image::RgbaImage::from_pixel(60, 40, image::Rgba([0, 0, 0, 255])).save(&path)?;
+        let art = vec![Picture::load(&path, 8000)?, Picture::load(&path, 8000)?];
+        let (pkg, findings) = generate(&spec, vec![], vec![art], &HashMap::new(), None)?;
+        assert!(findings.is_empty(), "{findings:?}");
+        let sec = pkg.text(SECTION)?;
+        let exam = crate::model::Exam::read(&sec);
+        assert_eq!(exam.layout.cols, 2);
+        assert_eq!(exam.blocks.iter().map(|b| b.qnum).collect::<Vec<_>>(), vec![1, 2]);
+        assert!(sec.contains("examImage1c1") && sec.contains("examImage1c2") && sec.contains("확인 사항"));
+        assert!(sec.contains(r#"applyPageType="ODD""#) && sec.contains(r#"numType="TOTAL_PAGE""#));
+        assert!(!sec.contains("속도가 일정하다"));
+
+        let sheet = answer_sheet(&spec, false)?;
+        let key = sheet.text(SECTION)?;
+        assert!(key.contains("정답과 풀이") && key.contains("[오답] ") && key.contains("둘째 줄"));
+        assert_eq!(key.matches("<hp:equation ").count(), 2);
+        assert!(!key.contains('$') && !key.contains("확인 사항"));
+        assert!(render::rhwp_pages(&sheet.to_bytes()?, None)? >= 1);
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_suneung_only_fields_and_mismatched_picture_choices() {
+        let text = json!({"header": {"notice": "확인"}, "questions": [
+            {"stem": "그림 고르기", "choices": ["A", "B", "C"], "choice_images": ["a.png", "b.png"], "answer": 1}
+        ]});
+        let errors = parse(&text.to_string()).err().unwrap();
+        for path in ["header.notice", "questions[0].choice_images"] {
+            assert!(errors.iter().any(|e| e.path == path), "{path} 오류가 없음");
+        }
     }
 
     #[test]
